@@ -1,6 +1,7 @@
 package com.alssaedy.teledrive.data
 
 import com.alssaedy.teledrive.BuildConfig
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
@@ -26,6 +27,10 @@ class EngineApiClient {
     private val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
 
     private suspend fun getIdToken(): String {
+        val firebaseReady = runCatching { FirebaseApp.getInstance() }.isSuccess
+        if (!firebaseReady) {
+            throw ApiException("خدمة تسجيل الدخول غير مهيأة في هذه النسخة بعد.")
+        }
         val user = FirebaseAuth.getInstance().currentUser
             ?: throw ApiException("يرجى تسجيل الدخول بحساب جوجل أولاً.")
         val result = user.getIdToken(false).await()

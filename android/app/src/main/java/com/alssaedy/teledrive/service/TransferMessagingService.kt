@@ -2,9 +2,9 @@ package com.alssaedy.teledrive.service
 
 import android.app.NotificationManager
 import androidx.core.app.NotificationCompat
-import com.alssaedy.teledrive.R
 import com.alssaedy.teledrive.TeleDriveApp
 import com.alssaedy.teledrive.data.EngineApiClient
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -16,7 +16,8 @@ class TransferMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        if (FirebaseAuth.getInstance().currentUser != null) {
+        val ready = runCatching { FirebaseApp.getApps(this).isNotEmpty() }.getOrDefault(false)
+        if (ready && runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull() != null) {
             CoroutineScope(Dispatchers.IO).launch {
                 EngineApiClient().registerFcmToken(token)
             }

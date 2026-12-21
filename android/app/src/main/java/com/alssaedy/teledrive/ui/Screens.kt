@@ -25,7 +25,8 @@ import com.alssaedy.teledrive.ui.theme.*
 fun SignInScreen(
     isBusy: Boolean,
     messageAr: String?,
-    onSignInClick: () -> Unit
+    onSignInClick: () -> Unit,
+    buttonLabelOverride: String? = null
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = SurfaceDark) {
         Column(
@@ -57,7 +58,7 @@ fun SignInScreen(
             ) {
                 Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(ArabicText.BTN_SIGN_IN, fontSize = 14.sp)
+                Text(buttonLabelOverride ?: ArabicText.BTN_SIGN_IN, fontSize = 14.sp)
             }
             if (!messageAr.isNullOrBlank()) {
                 Spacer(Modifier.height(12.dp))

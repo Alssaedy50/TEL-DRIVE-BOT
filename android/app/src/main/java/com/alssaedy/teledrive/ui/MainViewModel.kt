@@ -1,7 +1,6 @@
 package com.alssaedy.teledrive.ui
 
 import android.app.Application
-import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.Data
@@ -16,6 +15,7 @@ import com.alssaedy.teledrive.data.MediaInspectResult
 import com.alssaedy.teledrive.data.TransferJob
 import com.alssaedy.teledrive.data.UserSettings
 import com.alssaedy.teledrive.worker.LocalDownloadWorker
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
 data class MainUiState(
+    val isFirebaseConfigured: Boolean = false,
     val isSignedIn: Boolean = false,
     val isLoading: Boolean = false,
     val isBusy: Boolean = false,
@@ -46,18 +47,42 @@ data class MainUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val api = EngineApiClient()
-    private val auth = FirebaseAuth.getInstance()
-    private val firestore = FirebaseFirestore.getInstance()
+    private val isFirebaseReady: Boolean = runCatching {
+        FirebaseApp.getApps(application).isNotEmpty() || FirebaseApp.initializeApp(application) != null
+    }.getOrDefault(false)
+
+    private val auth: FirebaseAuth? = if (isFirebaseReady) runCatching { FirebaseAuth.getInstance() }.getOrNull() else null
+    private val firestore: FirebaseFirestore? = if (isFirebaseReady) runCatching { FirebaseFirestore.getInstance() }.getOrNull() else null
     private var jobsListener: ListenerRegistration? = null
 
-    private val _state = MutableStateFlow(MainUiState(isSignedIn = auth.currentUser != null))
+    private val _state = MutableStateFlow(
+        MainUiState(
+            isFirebaseConfigured = isFirebaseReady,
+            isSignedIn = auth?.currentUser != null,
+            messageAr = if (!isFirebaseReady) "النسخة تعمل بوضع المعاينة. أضف إعدادات حساب جوجل لتفعيل الدخول والنقل السحابي." else null
+        )
+    )
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
     init {
-        if (auth.currentUser != null) {
+        if (auth?.currentUser != null) {
             refreshAccount()
             attachJobsListener()
             syncFcmToken()
+        }
+    }
+
+    fun enterPreviewMode() {
+        _state.update {
+            it.copy(
+                isSignedIn = true,
+                profile = AccountProfile(
+                    displayName = "وضع المعاينة",
+                    driveLinked = false,
+                    telegramLinked = false
+                ),
+                messageAr = "تم فتح التطبيق بوضع المعاينة للتأكد من الواجهة والعمل."
+            )
         }
     }
 
@@ -71,8 +96,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         jobsListener?.remove()
         jobsListener = null
-        auth.signOut()
-        _state.value = MainUiState(isSignedIn = false)
+        auth?.signOut()
+        _state.value = MainUiState(isFirebaseConfigured = isFirebaseReady, isSignedIn = false)
+    }
+
+    fun showMessage(msg: String) {
+        _state.update { it.copy(messageAr = msg) }
     }
 
     fun clearMessage() {
@@ -92,6 +121,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshAccount() = viewModelScope.launch {
+        if (!isFirebaseReady || auth?.currentUser == null) return@launch
         _state.update { it.copy(isLoading = true) }
         runCatching { api.getAccountMe() }
             .onSuccess { prof ->
@@ -268,6 +298,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveSettings(updated: UserSettings) = viewModelScope.launch {
+        if (!isFirebaseReady || auth?.currentUser == null) {
+            _state.update {
+                it.copy(
+                    profile = it.profile.copy(settings = updated),
+                    selectedDestination = updated.defaultDestination,
+                    selectedQuality = updated.defaultQuality,
+                    messageAr = "تم تحديث الإعداد محلياً (وضع المعاينة)."
+                )
+            }
+            return@launch
+        }
         _state.update { it.copy(isBusy = true) }
         runCatching { api.updateSettings(updated) }
             .onSuccess { saved ->
@@ -314,9 +355,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun attachJobsListener() {
-        val uid = auth.currentUser?.uid ?: return
+        val uid = auth?.currentUser?.uid ?: return
+        val db = firestore ?: return
         jobsListener?.remove()
-        jobsListener = firestore.collection("jobs")
+        jobsListener = db.collection("jobs")
             .whereEqualTo("uid", uid)
             .orderBy("createdAt", Query.Direction.DESCENDING)
             .limit(40)
@@ -343,6 +385,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun syncFcmToken() = viewModelScope.launch {
+        if (!isFirebaseReady) return@launch
         runCatching {
             val token = FirebaseMessaging.getInstance().token.await()
             api.registerFcmToken(token)

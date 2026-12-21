@@ -33,6 +33,7 @@ import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import kotlinx.coroutines.launch
@@ -52,34 +53,44 @@ class MainActivity : ComponentActivity() {
                     val context = LocalContext.current
                     val snackbarHostState = remember { SnackbarHostState() }
 
-                    // Google Drive offline authorization launcher (one-time serverAuthCode)
                     val driveAuthLauncher = rememberLauncherForActivityResult(
                         contract = ActivityResultContracts.StartIntentSenderForResult()
                     ) { result ->
-                        val authResult = Identity.getAuthorizationClient(context)
-                            .getAuthorizationResultFromIntent(result.data)
-                        val code = authResult.serverAuthCode
-                        if (!code.isNullOrBlank()) {
-                            viewModel.handleDriveAuthCode(code)
+                        runCatching {
+                            val authResult = Identity.getAuthorizationClient(context)
+                                .getAuthorizationResultFromIntent(result.data)
+                            val code = authResult.serverAuthCode
+                            if (!code.isNullOrBlank()) {
+                                viewModel.handleDriveAuthCode(code)
+                            }
+                        }.onFailure {
+                            viewModel.showMessage("تعذّر إتمام ربط درايف.")
                         }
                     }
 
                     val launchDriveAuthorization: () -> Unit = {
-                        val req = AuthorizationRequest.builder()
-                            .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/drive.file")))
-                            .requestOfflineAccess(BuildConfig.GOOGLE_WEB_CLIENT_ID)
-                            .build()
-                        Identity.getAuthorizationClient(this)
-                            .authorize(req)
-                            .addOnSuccessListener { res ->
-                                if (res.hasResolution()) {
-                                    res.pendingIntent?.let { pending ->
-                                        driveAuthLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+                        if (!state.isFirebaseConfigured) {
+                            viewModel.showMessage("أضف إعدادات حساب جوجل في المشروع لتفعيل ربط درايف.")
+                        } else {
+                            val req = AuthorizationRequest.builder()
+                                .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/drive.file")))
+                                .requestOfflineAccess(BuildConfig.GOOGLE_WEB_CLIENT_ID)
+                                .build()
+                            Identity.getAuthorizationClient(this)
+                                .authorize(req)
+                                .addOnSuccessListener { res ->
+                                    if (res.hasResolution()) {
+                                        res.pendingIntent?.let { pending ->
+                                            driveAuthLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+                                        }
+                                    } else {
+                                        res.serverAuthCode?.let { viewModel.handleDriveAuthCode(it) }
                                     }
-                                } else {
-                                    res.serverAuthCode?.let { viewModel.handleDriveAuthCode(it) }
                                 }
-                            }
+                                .addOnFailureListener {
+                                    viewModel.showMessage("تعذّر فتح نافذة ربط درايف.")
+                                }
+                        }
                     }
 
                     LaunchedEffect(state.messageAr) {
@@ -93,7 +104,14 @@ class MainActivity : ComponentActivity() {
                         SignInScreen(
                             isBusy = state.isBusy,
                             messageAr = state.messageAr,
-                            onSignInClick = { startGoogleSignIn() }
+                            onSignInClick = {
+                                if (!state.isFirebaseConfigured) {
+                                    viewModel.enterPreviewMode()
+                                } else {
+                                    startGoogleSignIn()
+                                }
+                            },
+                            buttonLabelOverride = if (!state.isFirebaseConfigured) "فتح التطبيق (معاينة)" else null
                         )
                     } else {
                         var activeTab by remember { mutableIntStateOf(0) }
@@ -193,6 +211,10 @@ class MainActivity : ComponentActivity() {
     private fun startGoogleSignIn() {
         lifecycleScope.launch {
             runCatching {
+                if (FirebaseApp.getApps(this@MainActivity).isEmpty()) {
+                    viewModel.enterPreviewMode()
+                    return@launch
+                }
                 val cm = CredentialManager.create(this@MainActivity)
                 val googleIdOption = GetGoogleIdOption.Builder()
                     .setFilterByAuthorizedAccounts(false)
@@ -206,6 +228,8 @@ class MainActivity : ComponentActivity() {
                 val cred = GoogleAuthProvider.getCredential(token, null)
                 FirebaseAuth.getInstance().signInWithCredential(cred).await()
                 viewModel.onSignedIn()
+            }.onFailure {
+                viewModel.showMessage("تعذّر تسجيل الدخول بحساب جوجل.")
             }
         }
     }
