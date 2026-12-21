@@ -150,7 +150,7 @@ export async function startTelegramEngine(
   void runPollingLoop(onIncomingJob, onCancelCallback, pollingAbort.signal);
 }
 
-export async function initTelegramForWorker(): Promise<boolean> {
+export async function initTelegramForWorker(keepWebhook: boolean = false): Promise<boolean> {
   if (!CONFIG.telegramBotToken) {
     console.warn('[Telegram] TELEGRAM_BOT_TOKEN not set; worker Telegram init skipped.');
     return false;
@@ -160,7 +160,9 @@ export async function initTelegramForWorker(): Promise<boolean> {
   botUsername = me?.username || null;
   console.log(`[Telegram Worker] Connected as @${botUsername}`);
 
-  await telegramBotApi('deleteWebhook', { drop_pending_updates: false }).catch(() => {});
+  if (!keepWebhook) {
+    await telegramBotApi('deleteWebhook', { drop_pending_updates: false }).catch(() => {});
+  }
 
   if (CONFIG.telegramApiId && CONFIG.telegramApiHash) {
     try {
@@ -228,6 +230,15 @@ export async function drainPendingTelegramUpdates(
   }
 
   return processed;
+}
+
+export async function processSingleTelegramUpdate(
+  update: any,
+  onIncomingJob: OnIncomingTelegramJob,
+  onCancelCallback: OnCancelCallback
+): Promise<void> {
+  if (!update || typeof update !== 'object') return;
+  await handleUpdate(update, onIncomingJob, onCancelCallback);
 }
 
 export async function stopTelegramEngine(): Promise<void> {

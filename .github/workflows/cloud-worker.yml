@@ -7,6 +7,10 @@ on:
         description: 'Optional specific Firestore job ID to run first'
         required: false
         default: ''
+      telegram_update:
+        description: 'Optional instant Telegram Webhook update JSON from Cloudflare Worker'
+        required: false
+        default: ''
       max_minutes:
         description: 'Maximum worker runtime in minutes (1-330)'
         required: false
@@ -79,7 +83,9 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
           TOKEN_ENCRYPTION_KEY: ${{ secrets.TOKEN_ENCRYPTION_KEY }}
+          TELEGRAM_WEBHOOK_MODE: ${{ secrets.TELEGRAM_WEBHOOK_MODE || '' }}
           WORKER_JOB_ID: ${{ inputs.job_id || '' }}
+          WORKER_TELEGRAM_UPDATE: ${{ inputs.telegram_update || '' }}
           WORKER_MAX_MINUTES: ${{ inputs.max_minutes || (github.event_name == 'schedule' && '15' || '180') }}
           WORKER_CONCURRENCY: '2'
         run: npm run worker

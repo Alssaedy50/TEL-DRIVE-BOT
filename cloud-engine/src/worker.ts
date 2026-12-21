@@ -9,6 +9,7 @@ import {
 import {
   initTelegramForWorker,
   drainPendingTelegramUpdates,
+  processSingleTelegramUpdate,
   stopTelegramEngine,
   sendBotText,
 } from './telegram-engine.js';
@@ -25,6 +26,8 @@ const MAX_CONCURRENT_JOBS = Math.max(
   Math.min(4, Number(process.env.WORKER_CONCURRENCY || 2))
 );
 const SPECIFIC_JOB_ID = (process.env.WORKER_JOB_ID || '').trim();
+const RAW_TELEGRAM_UPDATE = (process.env.WORKER_TELEGRAM_UPDATE || '').trim();
+const WEBHOOK_MODE = Boolean(RAW_TELEGRAM_UPDATE) || process.env.TELEGRAM_WEBHOOK_MODE === 'true';
 
 const activeControllers = new Map<string, AbortController>();
 
@@ -123,13 +126,27 @@ async function main(): Promise<void> {
   initFirebaseAdmin();
   console.log('[Worker] Firebase Admin initialized.');
 
-  const tgReady = await initTelegramForWorker();
+  const tgReady = await initTelegramForWorker(WEBHOOK_MODE);
   if (tgReady) {
-    const drained = await drainPendingTelegramUpdates(
-      handleTelegramIncomingForWorker,
-      handleCancelForWorker
-    );
-    console.log(`[Worker] Drained ${drained} pending Telegram update(s).`);
+    if (RAW_TELEGRAM_UPDATE) {
+      try {
+        const parsed = JSON.parse(RAW_TELEGRAM_UPDATE);
+        await processSingleTelegramUpdate(
+          parsed,
+          handleTelegramIncomingForWorker,
+          handleCancelForWorker
+        );
+        console.log('[Worker] Processed instant webhook Telegram update.');
+      } catch (err) {
+        console.error('[Worker] Failed to parse WORKER_TELEGRAM_UPDATE:', (err as Error).message);
+      }
+    } else if (!WEBHOOK_MODE) {
+      const drained = await drainPendingTelegramUpdates(
+        handleTelegramIncomingForWorker,
+        handleCancelForWorker
+      );
+      console.log(`[Worker] Drained ${drained} pending Telegram update(s).`);
+    }
   }
 
   let totalProcessed = 0;
@@ -150,7 +167,7 @@ async function main(): Promise<void> {
 
     if (jobs.length === 0) {
       // Check Telegram one last time in case a message arrived while processing previous jobs
-      if (tgReady && totalProcessed > 0) {
+      if (tgReady && !WEBHOOK_MODE && totalProcessed > 0) {
         const extra = await drainPendingTelegramUpdates(
           handleTelegramIncomingForWorker,
           handleCancelForWorker
