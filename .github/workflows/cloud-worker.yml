@@ -1,0 +1,85 @@
+name: Naqel Cloud Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: 'Optional specific Firestore job ID to run first'
+        required: false
+        default: ''
+      max_minutes:
+        description: 'Maximum worker runtime in minutes (1-330)'
+        required: false
+        default: '180'
+  schedule:
+    - cron: '*/5 * * * *'
+
+concurrency:
+  group: naqel-cloud-worker
+  cancel-in-progress: false
+
+jobs:
+  cloud-worker:
+    name: Process Cloud Transfers
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - name: Check required secrets
+        id: secrets_check
+        env:
+          HAS_BOT: ${{ secrets.TELEGRAM_BOT_TOKEN != '' }}
+          HAS_FB: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
+        run: |
+          if [ "$HAS_BOT" != "true" ] || [ "$HAS_FB" != "true" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Cloud Worker skipped: add TELEGRAM_BOT_TOKEN and FIREBASE_SERVICE_ACCOUNT_JSON in Repository Secrets to activate."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.secrets_check.outputs.ready == 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        if: steps.secrets_check.outputs.ready == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: cloud-engine/package-lock.json
+
+      - name: Install yt-dlp and verify ffmpeg
+        if: steps.secrets_check.outputs.ready == 'true'
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          fi
+          sudo curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp
+          sudo chmod a+rx /usr/local/bin/yt-dlp
+          ffmpeg -version | head -n 1
+          yt-dlp --version
+
+      - name: Install dependencies and build cloud-engine
+        if: steps.secrets_check.outputs.ready == 'true'
+        working-directory: cloud-engine
+        run: |
+          npm ci || npm install
+          npm run build
+
+      - name: Run Naqel Cloud Worker
+        if: steps.secrets_check.outputs.ready == 'true'
+        working-directory: cloud-engine
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+          TOKEN_ENCRYPTION_KEY: ${{ secrets.TOKEN_ENCRYPTION_KEY }}
+          WORKER_JOB_ID: ${{ inputs.job_id || '' }}
+          WORKER_MAX_MINUTES: ${{ inputs.max_minutes || (github.event_name == 'schedule' && '15' || '180') }}
+          WORKER_CONCURRENCY: '2'
+        run: npm run worker

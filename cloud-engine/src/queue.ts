@@ -218,6 +218,13 @@ async function pumpQueue(): Promise<void> {
   }
 }
 
+export async function executeJobDirectly(
+  job: TransferJob,
+  signal: AbortSignal
+): Promise<void> {
+  await runJob(job, signal);
+}
+
 async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
   const user = await getUserByUid(job.uid);
   if (!user) return;

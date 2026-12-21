@@ -192,6 +192,17 @@ export async function listUserJobs(uid: string, limitCount: number = 40): Promis
   return snap.docs.map((d) => d.data() as TransferJob);
 }
 
+export async function listQueuedJobs(limitCount: number = 25): Promise<TransferJob[]> {
+  const snap = await getDb()
+    .collection('jobs')
+    .where('status', '==', 'queued')
+    .limit(limitCount)
+    .get();
+  return snap.docs
+    .map((d) => d.data() as TransferJob)
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+}
+
 export async function deleteJobDoc(jobId: string): Promise<void> {
   await getDb().collection('jobs').doc(jobId).delete();
 }

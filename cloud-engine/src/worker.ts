@@ -1,0 +1,182 @@
+import crypto from 'crypto';
+import { CONFIG } from './config.js';
+import {
+  initFirebaseAdmin,
+  listQueuedJobs,
+  getJobById,
+  saveJob,
+} from './firestore.js';
+import {
+  initTelegramForWorker,
+  drainPendingTelegramUpdates,
+  stopTelegramEngine,
+  sendBotText,
+} from './telegram-engine.js';
+import { executeJobDirectly, cancelJobFromTelegram } from './queue.js';
+import { AR } from './arabic-copy.js';
+import type { TransferJob } from './types.js';
+
+const MAX_RUNTIME_MINUTES = Math.max(
+  1,
+  Math.min(330, Number(process.env.WORKER_MAX_MINUTES || 45))
+);
+const MAX_CONCURRENT_JOBS = Math.max(
+  1,
+  Math.min(4, Number(process.env.WORKER_CONCURRENCY || 2))
+);
+const SPECIFIC_JOB_ID = (process.env.WORKER_JOB_ID || '').trim();
+
+const activeControllers = new Map<string, AbortController>();
+
+async function handleTelegramIncomingForWorker(
+  user: Parameters<Parameters<typeof drainPendingTelegramUpdates>[0]>[0],
+  payload: Parameters<Parameters<typeof drainPendingTelegramUpdates>[0]>[1]
+): Promise<void> {
+  const jobId = `job_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const destination =
+    payload.source === 'telegram_file' ? 'drive' : user.settings.defaultDestination;
+  const isHeavy = payload.source === 'telegram_file' && payload.totalBytes > 50 * 1024 * 1024;
+
+  const job: TransferJob = {
+    id: jobId,
+    uid: user.uid,
+    source: payload.source,
+    destination,
+    lane: isHeavy ? 'heavy' : 'light',
+    status: 'queued',
+    fileName: payload.fileName,
+    mimeType: payload.mimeType,
+    totalBytes: payload.totalBytes,
+    bytesTransferred: 0,
+    speedBps: 0,
+    queuePosition: 1,
+    telegramChatId: payload.chatId,
+    telegramMessageId: payload.messageId,
+    telegramFileId: payload.telegramFileId,
+    mediaUrl: payload.mediaUrl,
+    quality: user.settings.defaultQuality,
+    driveFolderId: user.settings.defaultFolderId,
+    driveFolderName: user.settings.defaultFolderName || 'درايف',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  if (payload.chatId) {
+    const cancelMarkup = {
+      inline_keyboard: [[{ text: AR.buttons.cancel, callback_data: `cancel_${job.id}` }]],
+    };
+    const msgId = await sendBotText(
+      payload.chatId,
+      AR.bot.queuedNotice(job.fileName, 1),
+      cancelMarkup
+    );
+    if (msgId) job.botStatusMessageId = msgId;
+  }
+
+  await saveJob(job);
+  console.log(`[Worker] Queued Telegram job ${job.id} (${job.fileName})`);
+}
+
+async function handleCancelForWorker(jobId: string, chatId: number): Promise<void> {
+  const ctrl = activeControllers.get(jobId);
+  if (ctrl) ctrl.abort();
+  await cancelJobFromTelegram(jobId, chatId);
+}
+
+async function runJobWithCancelWatcher(job: TransferJob): Promise<void> {
+  const controller = new AbortController();
+  activeControllers.set(job.id, controller);
+
+  const watcher = setInterval(async () => {
+    try {
+      const fresh = await getJobById(job.id);
+      if (fresh && (fresh.status === 'cancelled' || fresh.status === 'paused')) {
+        controller.abort();
+      }
+    } catch {
+      // Ignore transient read errors
+    }
+  }, 15_000);
+  watcher.unref?.();
+
+  try {
+    console.log(`[Worker] Executing job ${job.id} (${job.fileName}, ${job.source} -> ${job.destination})`);
+    await executeJobDirectly(job, controller.signal);
+    console.log(`[Worker] Finished job ${job.id}`);
+  } catch (err) {
+    console.error(`[Worker] Error on job ${job.id}:`, (err as Error).message);
+  } finally {
+    clearInterval(watcher);
+    activeControllers.delete(job.id);
+  }
+}
+
+async function main(): Promise<void> {
+  const startedAt = Date.now();
+  const deadline = startedAt + MAX_RUNTIME_MINUTES * 60 * 1000;
+
+  if (!CONFIG.firebaseServiceAccountJson) {
+    console.log('[Worker] FIREBASE_SERVICE_ACCOUNT_JSON is not configured yet. Exiting cleanly.');
+    return;
+  }
+
+  initFirebaseAdmin();
+  console.log('[Worker] Firebase Admin initialized.');
+
+  const tgReady = await initTelegramForWorker();
+  if (tgReady) {
+    const drained = await drainPendingTelegramUpdates(
+      handleTelegramIncomingForWorker,
+      handleCancelForWorker
+    );
+    console.log(`[Worker] Drained ${drained} pending Telegram update(s).`);
+  }
+
+  let totalProcessed = 0;
+
+  while (Date.now() < deadline) {
+    let jobs: TransferJob[] = [];
+
+    if (SPECIFIC_JOB_ID && totalProcessed === 0) {
+      const single = await getJobById(SPECIFIC_JOB_ID);
+      if (single && single.status === 'queued') {
+        jobs = [single];
+      }
+    }
+
+    if (jobs.length === 0) {
+      jobs = await listQueuedJobs(20);
+    }
+
+    if (jobs.length === 0) {
+      // Check Telegram one last time in case a message arrived while processing previous jobs
+      if (tgReady && totalProcessed > 0) {
+        const extra = await drainPendingTelegramUpdates(
+          handleTelegramIncomingForWorker,
+          handleCancelForWorker
+        );
+        if (extra > 0) continue;
+      }
+      break;
+    }
+
+    const batch = jobs.slice(0, MAX_CONCURRENT_JOBS);
+    await Promise.all(batch.map((job) => runJobWithCancelWatcher(job)));
+    totalProcessed += batch.length;
+  }
+
+  console.log(
+    `[Worker] Completed run. Jobs processed: ${totalProcessed}. Elapsed: ${Math.round(
+      (Date.now() - startedAt) / 1000
+    )}s.`
+  );
+
+  await stopTelegramEngine();
+  process.exit(0);
+}
+
+main().catch(async (err) => {
+  console.error('[Worker] Fatal error:', err);
+  await stopTelegramEngine().catch(() => {});
+  process.exit(1);
+});

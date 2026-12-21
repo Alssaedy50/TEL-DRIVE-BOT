@@ -150,6 +150,86 @@ export async function startTelegramEngine(
   void runPollingLoop(onIncomingJob, onCancelCallback, pollingAbort.signal);
 }
 
+export async function initTelegramForWorker(): Promise<boolean> {
+  if (!CONFIG.telegramBotToken) {
+    console.warn('[Telegram] TELEGRAM_BOT_TOKEN not set; worker Telegram init skipped.');
+    return false;
+  }
+
+  const me = await telegramBotApi<any>('getMe');
+  botUsername = me?.username || null;
+  console.log(`[Telegram Worker] Connected as @${botUsername}`);
+
+  await telegramBotApi('deleteWebhook', { drop_pending_updates: false }).catch(() => {});
+
+  if (CONFIG.telegramApiId && CONFIG.telegramApiHash) {
+    try {
+      const client = new TelegramClient(
+        new StringSession(''),
+        CONFIG.telegramApiId,
+        CONFIG.telegramApiHash,
+        { connectionRetries: 5, autoReconnect: true }
+      );
+      (client as any).setLogLevel?.('none');
+      await client.start({ botAuthToken: CONFIG.telegramBotToken });
+      mtprotoClient = client;
+
+      const keepAlive = setInterval(() => {
+        if (mtprotoClient) preventExportedSenderAutoDisconnect(mtprotoClient);
+      }, 25_000);
+      keepAlive.unref?.();
+
+      console.log('[Telegram Worker] MTProto streaming engine ready for >1 GB files.');
+    } catch (err) {
+      console.error('[Telegram Worker] MTProto startup failed (Bot API fallback active):', (err as Error).message);
+    }
+  }
+  return true;
+}
+
+export async function drainPendingTelegramUpdates(
+  onIncomingJob: OnIncomingTelegramJob,
+  onCancelCallback: OnCancelCallback
+): Promise<number> {
+  if (!CONFIG.telegramBotToken) return 0;
+
+  let processed = 0;
+  let offset = lastUpdateId > 0 ? lastUpdateId + 1 : 0;
+
+  for (let batch = 0; batch < 10; batch++) {
+    const params: Record<string, any> = {
+      timeout: 0,
+      limit: 100,
+      allowed_updates: ['message', 'callback_query'],
+    };
+    if (offset > 0) params.offset = offset;
+
+    const updates = await telegramBotApi<any[]>('getUpdates', params);
+    if (!Array.isArray(updates) || updates.length === 0) break;
+
+    for (const update of updates) {
+      const uid = Number(update.update_id || 0);
+      if (uid > lastUpdateId) lastUpdateId = uid;
+      offset = lastUpdateId + 1;
+      await handleUpdate(update, onIncomingJob, onCancelCallback);
+      processed++;
+    }
+
+    if (updates.length < 100) break;
+  }
+
+  // Acknowledge last processed update_id so next GitHub Actions run does not re-read it
+  if (lastUpdateId > 0) {
+    await telegramBotApi('getUpdates', {
+      offset: lastUpdateId + 1,
+      timeout: 0,
+      limit: 1,
+    }).catch(() => {});
+  }
+
+  return processed;
+}
+
 export async function stopTelegramEngine(): Promise<void> {
   pollingAbort?.abort();
   if (mtprotoClient) {
