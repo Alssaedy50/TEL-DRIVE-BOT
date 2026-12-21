@@ -7,8 +7,6 @@ plugins {
 // Apply Google Services plugin automatically when google-services.json is placed in app/
 if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
-} else {
-    logger.warn("google-services.json not found in app/; building APK without Firebase resource processing.")
 }
 
 android {
@@ -19,13 +17,18 @@ android {
         applicationId = "com.alssaedy.teledrive"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
-        // Replace with your Hugging Face Space or VPS URL (no trailing slash)
-        buildConfigField("String", "API_BASE_URL", "\"https://YOUR-SPACE-NAME.hf.space\"")
-        // Replace with your Google Cloud OAuth Web Client ID (Production mode)
-        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"YOUR_WEB_CLIENT_ID.apps.googleusercontent.com\"")
+        // Can also be updated live from inside the app Settings -> Server URL
+        buildConfigField("String", "API_BASE_URL", "\"\"")
+        // Wired from your existing Firebase / Google Cloud OAuth project
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"660284763942-pr71lc0rrmv0o7hakbrclr7dk0uoc7en.apps.googleusercontent.com\"")
+        buildConfigField("String", "FIREBASE_PROJECT_ID", "\"gen-lang-client-0262467357\"")
+        buildConfigField("String", "FIREBASE_APP_ID", "\"1:660284763942:web:50ce6786b5fb4c41595be7\"")
+        buildConfigField("String", "FIREBASE_API_KEY", "\"AIzaSyBw9mdRnIhEyzNBz3GXuCeu2wxqx628Les\"")
+        buildConfigField("String", "FIREBASE_SENDER_ID", "\"660284763942\"")
+        buildConfigField("String", "FIREBASE_STORAGE_BUCKET", "\"gen-lang-client-0262467357.firebasestorage.app\"")
     }
 
     buildTypes {

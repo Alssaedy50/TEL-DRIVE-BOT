@@ -1,5 +1,6 @@
 package com.alssaedy.teledrive.data
 
+import android.content.Context
 import com.alssaedy.teledrive.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -16,7 +17,8 @@ import java.util.concurrent.TimeUnit
 
 class ApiException(val messageAr: String) : Exception(messageAr)
 
-class EngineApiClient {
+class EngineApiClient(context: Context? = null) {
+    private val prefs = context?.getSharedPreferences("naqel_prefs", Context.MODE_PRIVATE)
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
@@ -24,12 +26,38 @@ class EngineApiClient {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
+    fun getServerUrl(): String {
+        val saved = prefs?.getString(KEY_SERVER_URL, "")?.trim().orEmpty()
+        val raw = saved.ifBlank { BuildConfig.API_BASE_URL.trim() }
+        return raw.trimEnd('/')
+    }
+
+    fun setServerUrl(url: String) {
+        val clean = url.trim().trimEnd('/')
+        prefs?.edit()?.putString(KEY_SERVER_URL, clean)?.apply()
+    }
+
+    private fun requireBaseUrl(): String {
+        val base = getServerUrl()
+        if (!base.startsWith("http://") && !base.startsWith("https://")) {
+            throw ApiException("أدخل رابط الخدمة السحابية من قسم الإعدادات أولاً.")
+        }
+        return base
+    }
+
+    suspend fun checkServerHealth(): Boolean = withContext(Dispatchers.IO) {
+        val base = getServerUrl()
+        if (!base.startsWith("http://") && !base.startsWith("https://")) return@withContext false
+        runCatching {
+            val req = Request.Builder().url("$base/health").get().build()
+            client.newCall(req).execute().use { resp -> resp.isSuccessful }
+        }.getOrDefault(false)
+    }
 
     private suspend fun getIdToken(): String {
         val firebaseReady = runCatching { FirebaseApp.getInstance() }.isSuccess
         if (!firebaseReady) {
-            throw ApiException("خدمة تسجيل الدخول غير مهيأة في هذه النسخة بعد.")
+            throw ApiException("خدمة تسجيل الدخول غير مهيأة حالياً.")
         }
         val user = FirebaseAuth.getInstance().currentUser
             ?: throw ApiException("يرجى تسجيل الدخول بحساب جوجل أولاً.")
@@ -42,6 +70,7 @@ class EngineApiClient {
         path: String,
         body: JSONObject? = null
     ): JSONObject = withContext(Dispatchers.IO) {
+        val baseUrl = requireBaseUrl()
         val token = getIdToken()
         val builder = Request.Builder()
             .url("$baseUrl$path")
@@ -227,5 +256,9 @@ class EngineApiClient {
     suspend fun removeMember(email: String) {
         val encoded = java.net.URLEncoder.encode(email, "UTF-8")
         requestJson("DELETE", "/api/admin/members/$encoded")
+    }
+
+    companion object {
+        private const val KEY_SERVER_URL = "cloud_server_url"
     }
 }

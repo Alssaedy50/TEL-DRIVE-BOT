@@ -33,6 +33,8 @@ data class MainUiState(
     val isSignedIn: Boolean = false,
     val isLoading: Boolean = false,
     val isBusy: Boolean = false,
+    val serverUrl: String = "",
+    val serverOnline: Boolean = false,
     val messageAr: String? = null,
     val profile: AccountProfile = AccountProfile(),
     val inputUrl: String = "",
@@ -46,9 +48,9 @@ data class MainUiState(
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-    private val api = EngineApiClient()
+    private val api = EngineApiClient(application)
     private val isFirebaseReady: Boolean = runCatching {
-        FirebaseApp.getApps(application).isNotEmpty() || FirebaseApp.initializeApp(application) != null
+        FirebaseApp.getApps(application).isNotEmpty()
     }.getOrDefault(false)
 
     private val auth: FirebaseAuth? = if (isFirebaseReady) runCatching { FirebaseAuth.getInstance() }.getOrNull() else null
@@ -59,12 +61,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         MainUiState(
             isFirebaseConfigured = isFirebaseReady,
             isSignedIn = auth?.currentUser != null,
-            messageAr = if (!isFirebaseReady) "النسخة تعمل بوضع المعاينة. أضف إعدادات حساب جوجل لتفعيل الدخول والنقل السحابي." else null
+            serverUrl = api.getServerUrl()
         )
     )
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
     init {
+        checkServerHealth()
         if (auth?.currentUser != null) {
             refreshAccount()
             attachJobsListener()
@@ -72,16 +75,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveServerUrl(url: String) = viewModelScope.launch {
+        api.setServerUrl(url)
+        val clean = api.getServerUrl()
+        _state.update { it.copy(serverUrl = clean, isBusy = true) }
+        val ok = api.checkServerHealth()
+        _state.update {
+            it.copy(
+                isBusy = false,
+                serverOnline = ok,
+                messageAr = if (ok) "تم حفظ الرابط والاتصال بنجاح." else "تم حفظ الرابط، لكن الخدمة غير متاحة حالياً."
+            )
+        }
+        if (ok && auth?.currentUser != null) {
+            refreshAccount()
+        }
+    }
+
+    fun checkServerHealth() = viewModelScope.launch {
+        val ok = api.checkServerHealth()
+        _state.update { it.copy(serverOnline = ok) }
+    }
+
     fun enterPreviewMode() {
         _state.update {
             it.copy(
                 isSignedIn = true,
                 profile = AccountProfile(
-                    displayName = "وضع المعاينة",
+                    displayName = "وضع التجربة",
                     driveLinked = false,
                     telegramLinked = false
-                ),
-                messageAr = "تم فتح التطبيق بوضع المعاينة للتأكد من الواجهة والعمل."
+                )
             )
         }
     }
@@ -97,7 +121,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         jobsListener?.remove()
         jobsListener = null
         auth?.signOut()
-        _state.value = MainUiState(isFirebaseConfigured = isFirebaseReady, isSignedIn = false)
+        _state.value = MainUiState(
+            isFirebaseConfigured = isFirebaseReady,
+            isSignedIn = false,
+            serverUrl = api.getServerUrl(),
+            serverOnline = _state.value.serverOnline
+        )
     }
 
     fun showMessage(msg: String) {
@@ -122,12 +151,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAccount() = viewModelScope.launch {
         if (!isFirebaseReady || auth?.currentUser == null) return@launch
+        if (api.getServerUrl().isBlank()) return@launch
         _state.update { it.copy(isLoading = true) }
         runCatching { api.getAccountMe() }
             .onSuccess { prof ->
                 _state.update {
                     it.copy(
                         isLoading = false,
+                        serverOnline = true,
                         profile = prof,
                         selectedDestination = prof.settings.defaultDestination,
                         selectedQuality = prof.settings.defaultQuality
@@ -137,7 +168,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (prof.isAdmin) loadMembers()
             }
             .onFailure { err ->
-                val msg = if (err is ApiException) err.messageAr else "تعذّر تحميل بيانات الحساب."
+                val msg = if (err is ApiException) err.messageAr else "تعذّر الاتصال بالخدمة السحابية."
                 _state.update { it.copy(isLoading = false, messageAr = msg) }
             }
     }
@@ -298,13 +329,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveSettings(updated: UserSettings) = viewModelScope.launch {
-        if (!isFirebaseReady || auth?.currentUser == null) {
+        if (!isFirebaseReady || auth?.currentUser == null || api.getServerUrl().isBlank()) {
             _state.update {
                 it.copy(
                     profile = it.profile.copy(settings = updated),
                     selectedDestination = updated.defaultDestination,
                     selectedQuality = updated.defaultQuality,
-                    messageAr = "تم تحديث الإعداد محلياً (وضع المعاينة)."
+                    messageAr = "تم تحديث الإعداد محلياً."
                 )
             }
             return@launch
@@ -385,7 +416,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun syncFcmToken() = viewModelScope.launch {
-        if (!isFirebaseReady) return@launch
+        if (!isFirebaseReady || api.getServerUrl().isBlank()) return@launch
         runCatching {
             val token = FirebaseMessaging.getInstance().token.await()
             api.registerFcmToken(token)

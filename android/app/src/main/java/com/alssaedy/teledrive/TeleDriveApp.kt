@@ -4,11 +4,29 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 
 class TeleDriveApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        initFirebaseIfNeeded()
         createNotificationChannel()
+    }
+
+    private fun initFirebaseIfNeeded() {
+        runCatching {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                val options = FirebaseOptions.Builder()
+                    .setProjectId(BuildConfig.FIREBASE_PROJECT_ID)
+                    .setApplicationId(BuildConfig.FIREBASE_APP_ID)
+                    .setApiKey(BuildConfig.FIREBASE_API_KEY)
+                    .setGcmSenderId(BuildConfig.FIREBASE_SENDER_ID)
+                    .setStorageBucket(BuildConfig.FIREBASE_STORAGE_BUCKET)
+                    .build()
+                FirebaseApp.initializeApp(this, options)
+            }
+        }
     }
 
     private fun createNotificationChannel() {

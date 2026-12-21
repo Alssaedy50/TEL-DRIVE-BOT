@@ -1,7 +1,10 @@
 package com.alssaedy.teledrive
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -22,6 +25,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.lifecycle.lifecycleScope
@@ -42,9 +46,14 @@ import kotlinx.coroutines.tasks.await
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         extractSharedUrl(intent)
+        requestNotificationsIfNeeded()
 
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -69,28 +78,24 @@ class MainActivity : ComponentActivity() {
                     }
 
                     val launchDriveAuthorization: () -> Unit = {
-                        if (!state.isFirebaseConfigured) {
-                            viewModel.showMessage("أضف إعدادات حساب جوجل في المشروع لتفعيل ربط درايف.")
-                        } else {
-                            val req = AuthorizationRequest.builder()
-                                .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/drive.file")))
-                                .requestOfflineAccess(BuildConfig.GOOGLE_WEB_CLIENT_ID)
-                                .build()
-                            Identity.getAuthorizationClient(this)
-                                .authorize(req)
-                                .addOnSuccessListener { res ->
-                                    if (res.hasResolution()) {
-                                        res.pendingIntent?.let { pending ->
-                                            driveAuthLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
-                                        }
-                                    } else {
-                                        res.serverAuthCode?.let { viewModel.handleDriveAuthCode(it) }
+                        val req = AuthorizationRequest.builder()
+                            .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/drive.file")))
+                            .requestOfflineAccess(BuildConfig.GOOGLE_WEB_CLIENT_ID)
+                            .build()
+                        Identity.getAuthorizationClient(this)
+                            .authorize(req)
+                            .addOnSuccessListener { res ->
+                                if (res.hasResolution()) {
+                                    res.pendingIntent?.let { pending ->
+                                        driveAuthLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
                                     }
+                                } else {
+                                    res.serverAuthCode?.let { viewModel.handleDriveAuthCode(it) }
                                 }
-                                .addOnFailureListener {
-                                    viewModel.showMessage("تعذّر فتح نافذة ربط درايف.")
-                                }
-                        }
+                            }
+                            .addOnFailureListener {
+                                viewModel.showMessage("تعذّر فتح نافذة ربط درايف.")
+                            }
                     }
 
                     LaunchedEffect(state.messageAr) {
@@ -104,14 +109,8 @@ class MainActivity : ComponentActivity() {
                         SignInScreen(
                             isBusy = state.isBusy,
                             messageAr = state.messageAr,
-                            onSignInClick = {
-                                if (!state.isFirebaseConfigured) {
-                                    viewModel.enterPreviewMode()
-                                } else {
-                                    startGoogleSignIn()
-                                }
-                            },
-                            buttonLabelOverride = if (!state.isFirebaseConfigured) "فتح التطبيق (معاينة)" else null
+                            onSignInClick = { startGoogleSignIn() },
+                            onPreviewClick = { viewModel.enterPreviewMode() }
                         )
                     } else {
                         var activeTab by remember { mutableIntStateOf(0) }
@@ -167,6 +166,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                     3 -> SettingsScreen(
                                         state = state,
+                                        onSaveServerUrl = viewModel::saveServerUrl,
                                         onLinkDrive = launchDriveAuthorization,
                                         onUnlinkDrive = viewModel::unlinkDrive,
                                         onLinkTelegram = {
@@ -198,6 +198,16 @@ class MainActivity : ComponentActivity() {
         extractSharedUrl(intent)
     }
 
+    private fun requestNotificationsIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     private fun extractSharedUrl(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val shared = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
@@ -212,7 +222,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             runCatching {
                 if (FirebaseApp.getApps(this@MainActivity).isEmpty()) {
-                    viewModel.enterPreviewMode()
+                    viewModel.showMessage("تعذّر تهيئة الدخول، يمكنك استخدام وضع التجربة مؤقتاً.")
                     return@launch
                 }
                 val cm = CredentialManager.create(this@MainActivity)
@@ -229,7 +239,7 @@ class MainActivity : ComponentActivity() {
                 FirebaseAuth.getInstance().signInWithCredential(cred).await()
                 viewModel.onSignedIn()
             }.onFailure {
-                viewModel.showMessage("تعذّر تسجيل الدخول بحساب جوجل.")
+                viewModel.showMessage("تعذّر تسجيل الدخول بحساب جوجل. تأكد من الإنترنت أو جرّب وضع التجربة.")
             }
         }
     }

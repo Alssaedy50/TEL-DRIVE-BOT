@@ -26,7 +26,7 @@ fun SignInScreen(
     isBusy: Boolean,
     messageAr: String?,
     onSignInClick: () -> Unit,
-    buttonLabelOverride: String? = null
+    onPreviewClick: () -> Unit = {}
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = SurfaceDark) {
         Column(
@@ -58,7 +58,11 @@ fun SignInScreen(
             ) {
                 Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(buttonLabelOverride ?: ArabicText.BTN_SIGN_IN, fontSize = 14.sp)
+                Text(ArabicText.BTN_SIGN_IN, fontSize = 14.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            TextButton(onClick = onPreviewClick) {
+                Text("الدخول بوضع التجربة", fontSize = 12.sp, color = TextMuted)
             }
             if (!messageAr.isNullOrBlank()) {
                 Spacer(Modifier.height(12.dp))
@@ -432,6 +436,7 @@ fun DriveFoldersScreen(
 @Composable
 fun SettingsScreen(
     state: MainUiState,
+    onSaveServerUrl: (String) -> Unit,
     onLinkDrive: () -> Unit,
     onUnlinkDrive: () -> Unit,
     onLinkTelegram: () -> Unit,
@@ -442,6 +447,7 @@ fun SettingsScreen(
     onSignOut: () -> Unit
 ) {
     var memberEmail by remember { mutableStateOf("") }
+    var serverUrlInput by remember(state.serverUrl) { mutableStateOf(state.serverUrl) }
     val settings = state.profile.settings
 
     LazyColumn(
@@ -450,6 +456,42 @@ fun SettingsScreen(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        item {
+            CompactCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("الخدمة السحابية", style = MaterialTheme.typography.titleMedium)
+                    StatusDotLabel(if (state.serverOnline) "متصل" else "غير متصل", state.serverOnline)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = serverUrlInput,
+                        onValueChange = { serverUrlInput = it },
+                        placeholder = { Text("رابط الخدمة السحابية", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { onSaveServerUrl(serverUrlInput) },
+                        enabled = !state.isBusy,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier.height(42.dp)
+                    ) {
+                        Text("حفظ", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
         item {
             CompactCard {
                 Text("الحسابات", style = MaterialTheme.typography.titleMedium)
