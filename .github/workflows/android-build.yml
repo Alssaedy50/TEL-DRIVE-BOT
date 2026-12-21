@@ -34,7 +34,7 @@ jobs:
           npm run build
 
   build-android-apk:
-    name: Build Kotlin Android APK
+    name: Build Kotlin Android APK (Release)
     runs-on: ubuntu-latest
     needs: verify-cloud-engine
     steps:
@@ -58,31 +58,31 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Build Debug APK
+      - name: Build Shrunk Release APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Prepare APK asset
         run: |
           mkdir -p release-assets
-          cp android/app/build/outputs/apk/debug/app-debug.apk release-assets/Naqel-v1.0.0-debug.apk
+          cp android/app/build/outputs/apk/release/app-release.apk release-assets/Naqel-v1.0.0-release.apk
           ls -lh release-assets/
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Naqel-APK
-          path: release-assets/Naqel-v1.0.0-debug.apk
+          path: release-assets/Naqel-v1.0.0-release.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.0-b${{ github.run_number }}
-          name: ناقل (Naqel) v1.0.0 Build #${{ github.run_number }}
+          name: ناقل (Naqel) v1.0.0 Release #${{ github.run_number }}
           body: |
-            نسخة أندرويد مبنية تلقائياً من فرع `main` (تطبيق **ناقل** بواجهة عربية كاملة متكامل مع المحرك السحابي **cloud-engine** وبوت تليجرام المشترك).
+            نسخة إصدار مضغوطة (Release + R8 Shrinking) مبنية تلقائياً من فرع `main`.
             - لتفعيل تسجيل الدخول وربط جوجل درايف، أضف ملف `google-services.json` داخل `android/app/` وحدّث `API_BASE_URL` و `GOOGLE_WEB_CLIENT_ID` في `android/app/build.gradle.kts`.
-          files: release-assets/Naqel-v1.0.0-debug.apk
+          files: release-assets/Naqel-v1.0.0-release.apk
           make_latest: "true"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
