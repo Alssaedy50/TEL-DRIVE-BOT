@@ -1,0 +1,226 @@
+package com.alssaedy.teledrive.data
+
+import com.alssaedy.teledrive.BuildConfig
+import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+class ApiException(val messageAr: String) : Exception(messageAr)
+
+class EngineApiClient {
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val baseUrl = BuildConfig.API_BASE_URL.trimEnd('/')
+
+    private suspend fun getIdToken(): String {
+        val user = FirebaseAuth.getInstance().currentUser
+            ?: throw ApiException("يرجى تسجيل الدخول بحساب جوجل أولاً.")
+        val result = user.getIdToken(false).await()
+        return result.token ?: throw ApiException("تعذّر التحقق من الجلسة، أعد الدخول.")
+    }
+
+    private suspend fun requestJson(
+        method: String,
+        path: String,
+        body: JSONObject? = null
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val token = getIdToken()
+        val builder = Request.Builder()
+            .url("$baseUrl$path")
+            .header("Authorization", "Bearer $token")
+
+        when (method) {
+            "GET" -> builder.get()
+            "POST" -> builder.post((body?.toString() ?: "{}").toRequestBody(jsonMedia))
+            "PUT" -> builder.put((body?.toString() ?: "{}").toRequestBody(jsonMedia))
+            "DELETE" -> builder.delete()
+        }
+
+        val response = client.newCall(builder.build()).execute()
+        val raw = response.body?.string().orEmpty()
+        val json = try {
+            if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
+        } catch (_: Exception) {
+            JSONObject()
+        }
+
+        if (!response.isSuccessful) {
+            throw ApiException(json.optString("errorAr").ifBlank { "تعذّر الاتصال بالخدمة حالياً." })
+        }
+        json
+    }
+
+    suspend fun getAccountMe(): AccountProfile {
+        val j = requestJson("GET", "/api/account/me")
+        val s = j.optJSONObject("settings") ?: JSONObject()
+        return AccountProfile(
+            uid = j.optString("uid"),
+            email = j.optString("email"),
+            displayName = j.optString("displayName"),
+            isAdmin = j.optBoolean("isAdmin", false),
+            driveLinked = j.optBoolean("driveLinked", false),
+            telegramLinked = j.optBoolean("telegramLinked", false),
+            telegramUsername = j.optString("telegramUsername").takeIf { it.isNotBlank() && it != "null" },
+            botUsername = j.optString("botUsername").takeIf { it.isNotBlank() && it != "null" },
+            settings = UserSettings(
+                defaultFolderId = s.optString("defaultFolderId").takeIf { it.isNotBlank() && it != "null" },
+                defaultFolderName = s.optString("defaultFolderName", "ملفات تليجرام"),
+                defaultDestination = s.optString("defaultDestination", "drive"),
+                defaultQuality = s.optString("defaultQuality", "720"),
+                autoCategorize = s.optBoolean("autoCategorize", true),
+                skipDuplicates = s.optBoolean("skipDuplicates", true)
+            )
+        )
+    }
+
+    suspend fun linkDrive(serverAuthCode: String) {
+        val body = JSONObject().put("serverAuthCode", serverAuthCode)
+        requestJson("POST", "/api/account/link-drive", body)
+    }
+
+    suspend fun unlinkDrive() {
+        requestJson("POST", "/api/account/unlink-drive")
+    }
+
+    suspend fun requestTelegramLinkUrl(): String {
+        val j = requestJson("POST", "/api/account/link-telegram")
+        return j.optString("deepLinkUrl")
+    }
+
+    suspend fun registerFcmToken(token: String) {
+        runCatching {
+            requestJson("POST", "/api/account/fcm-token", JSONObject().put("fcmToken", token))
+        }
+    }
+
+    suspend fun updateSettings(settings: UserSettings): UserSettings {
+        val body = JSONObject()
+            .put("defaultFolderId", settings.defaultFolderId ?: JSONObject.NULL)
+            .put("defaultFolderName", settings.defaultFolderName)
+            .put("defaultDestination", settings.defaultDestination)
+            .put("defaultQuality", settings.defaultQuality)
+            .put("autoCategorize", settings.autoCategorize)
+            .put("skipDuplicates", settings.skipDuplicates)
+        val j = requestJson("PUT", "/api/settings", body)
+        val s = j.optJSONObject("settings") ?: body
+        return UserSettings(
+            defaultFolderId = s.optString("defaultFolderId").takeIf { it.isNotBlank() && it != "null" },
+            defaultFolderName = s.optString("defaultFolderName", "ملفات تليجرام"),
+            defaultDestination = s.optString("defaultDestination", "drive"),
+            defaultQuality = s.optString("defaultQuality", "720"),
+            autoCategorize = s.optBoolean("autoCategorize", true),
+            skipDuplicates = s.optBoolean("skipDuplicates", true)
+        )
+    }
+
+    suspend fun listDriveFolders(): List<DriveFolder> {
+        val j = requestJson("GET", "/api/drive/folders")
+        val arr = j.optJSONArray("folders") ?: JSONArray()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                add(DriveFolder(id = obj.optString("id"), name = obj.optString("name")))
+            }
+        }
+    }
+
+    suspend fun createDriveFolder(name: String): DriveFolder {
+        val j = requestJson("POST", "/api/drive/folders", JSONObject().put("name", name))
+        val f = j.getJSONObject("folder")
+        return DriveFolder(id = f.optString("id"), name = f.optString("name"))
+    }
+
+    suspend fun inspectMedia(url: String): MediaInspectResult {
+        val j = requestJson("POST", "/api/media/inspect", JSONObject().put("url", url))
+        val arr = j.optJSONArray("formats") ?: JSONArray()
+        val formats = buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                add(
+                    MediaFormatOption(
+                        id = obj.optString("id"),
+                        labelAr = obj.optString("labelAr"),
+                        quality = obj.optString("quality"),
+                        ext = obj.optString("ext", "mp4"),
+                        estimatedBytes = obj.optLong("estimatedBytes", 0L),
+                        isAudioOnly = obj.optBoolean("isAudioOnly", false)
+                    )
+                )
+            }
+        }
+        return MediaInspectResult(
+            title = j.optString("title", "ملف وسائط"),
+            platformAr = j.optString("platformAr", "رابط"),
+            durationSec = j.optInt("durationSec", 0),
+            formats = formats
+        )
+    }
+
+    suspend fun startCloudJob(
+        url: String,
+        destination: String,
+        quality: String,
+        title: String,
+        estimatedBytes: Long,
+        folderId: String?,
+        folderName: String?
+    ) {
+        val body = JSONObject()
+            .put("url", url)
+            .put("destination", destination)
+            .put("quality", quality)
+            .put("title", title)
+            .put("estimatedBytes", estimatedBytes)
+        if (!folderId.isNullOrBlank()) body.put("folderId", folderId)
+        if (!folderName.isNullOrBlank()) body.put("folderName", folderName)
+        requestJson("POST", "/api/jobs/start", body)
+    }
+
+    suspend fun jobAction(jobId: String, action: String) {
+        requestJson("POST", "/api/jobs/$jobId/action", JSONObject().put("action", action))
+    }
+
+    suspend fun deleteJob(jobId: String) {
+        requestJson("DELETE", "/api/jobs/$jobId")
+    }
+
+    suspend fun listMembers(): Pair<List<AllowedMember>, Int> {
+        val j = requestJson("GET", "/api/admin/members")
+        val arr = j.optJSONArray("members") ?: JSONArray()
+        val members = buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    AllowedMember(
+                        email = o.optString("email"),
+                        note = o.optString("note"),
+                        addedAt = o.optLong("addedAt", 0L)
+                    )
+                )
+            }
+        }
+        return members to j.optInt("maxMembers", 50)
+    }
+
+    suspend fun addMember(email: String, note: String) {
+        requestJson("POST", "/api/admin/members", JSONObject().put("email", email).put("note", note))
+    }
+
+    suspend fun removeMember(email: String) {
+        val encoded = java.net.URLEncoder.encode(email, "UTF-8")
+        requestJson("DELETE", "/api/admin/members/$encoded")
+    }
+}

@@ -1,0 +1,443 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import { AR, formatBytesAr, mapErrorToArabic } from './arabic-copy.js';
+import { CONFIG } from './config.js';
+import {
+  createResumableUploadSession,
+  findDuplicateInFolder,
+  queryResumableUploadOffset,
+  resolveTargetFolder,
+  streamChunksToDrive,
+} from './drive-stream.js';
+import {
+  getJobById,
+  getUserByUid,
+  saveJob,
+  sendPushNotification,
+} from './firestore.js';
+import { downloadMediaToTemp } from './media-resolver.js';
+import {
+  editBotText,
+  sendBotText,
+  sendLocalFileToTelegram,
+  streamTelegramFileViaMtproto,
+} from './telegram-engine.js';
+import { JobDestination, JobSource, MediaQuality, TransferJob } from './types.js';
+
+const pendingQueue: string[] = [];
+const activeControllers = new Map<string, AbortController>();
+const activeLaneByJob = new Map<string, 'light' | 'heavy'>();
+const activeUidByJob = new Map<string, string>();
+
+function countActiveInLane(lane: 'light' | 'heavy'): number {
+  let count = 0;
+  for (const l of activeLaneByJob.values()) {
+    if (l === lane) count++;
+  }
+  return count;
+}
+
+function countActiveForUser(uid: string): number {
+  let count = 0;
+  for (const u of activeUidByJob.values()) {
+    if (u === uid) count++;
+  }
+  return count;
+}
+
+export function getQueueMetrics() {
+  return {
+    activeLight: countActiveInLane('light'),
+    activeHeavy: countActiveInLane('heavy'),
+    pendingCount: pendingQueue.length,
+    maxLight: CONFIG.maxConcurrentLightJobs,
+    maxHeavy: CONFIG.maxConcurrentHeavyJobs,
+  };
+}
+
+export async function enqueueJob(opts: {
+  uid: string;
+  source: JobSource;
+  destination: JobDestination;
+  fileName: string;
+  mimeType: string;
+  totalBytes: number;
+  telegramChatId?: number | null;
+  telegramMessageId?: number | null;
+  mediaUrl?: string | null;
+  quality?: MediaQuality;
+  folderId?: string | null;
+  folderName?: string | null;
+}): Promise<TransferJob> {
+  const user = await getUserByUid(opts.uid);
+  const now = Date.now();
+  const lane: 'light' | 'heavy' =
+    opts.totalBytes >= CONFIG.heavyFileThresholdBytes || opts.totalBytes === 0 ? 'heavy' : 'light';
+
+  const job: TransferJob = {
+    id: `job_${now}_${crypto.randomBytes(4).toString('hex')}`,
+    uid: opts.uid,
+    source: opts.source,
+    destination: opts.destination,
+    lane,
+    status: 'queued',
+    fileName: opts.fileName,
+    mimeType: opts.mimeType,
+    totalBytes: opts.totalBytes,
+    bytesTransferred: 0,
+    speedBps: 0,
+    queuePosition: pendingQueue.length + 1,
+    telegramChatId: opts.telegramChatId ?? user?.telegramChatId ?? null,
+    telegramMessageId: opts.telegramMessageId ?? null,
+    botStatusMessageId: null,
+    mediaUrl: opts.mediaUrl ?? null,
+    quality: opts.quality || user?.settings.defaultQuality || '720',
+    driveFolderId: opts.folderId ?? user?.settings.defaultFolderId ?? null,
+    driveFolderName: opts.folderName ?? user?.settings.defaultFolderName ?? 'ملفات تليجرام',
+    driveResumableUri: null,
+    driveFileId: null,
+    driveWebViewLink: null,
+    errorMessageAr: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  if (job.telegramChatId && opts.source === 'telegram_file') {
+    const msgId = await sendBotText(
+      job.telegramChatId,
+      AR.bot.queuedNotice(job.fileName, job.queuePosition),
+      { inline_keyboard: [[{ text: AR.buttons.cancel, callback_data: `cancel_${job.id}` }]] }
+    );
+    job.botStatusMessageId = msgId;
+  }
+
+  await saveJob(job);
+  pendingQueue.push(job.id);
+  void pumpQueue();
+  return job;
+}
+
+export async function controlJob(
+  uid: string,
+  jobId: string,
+  action: 'pause' | 'resume' | 'cancel'
+): Promise<TransferJob> {
+  const job = await getJobById(jobId);
+  if (!job || job.uid !== uid) {
+    throw new Error('JOB_NOT_FOUND');
+  }
+
+  if (action === 'cancel') {
+    const idx = pendingQueue.indexOf(jobId);
+    if (idx >= 0) pendingQueue.splice(idx, 1);
+
+    const ctrl = activeControllers.get(jobId);
+    if (ctrl) {
+      ctrl.abort('CANCELLED_BY_USER');
+    } else {
+      job.status = 'cancelled';
+      job.queuePosition = 0;
+      await saveJob(job);
+      if (job.telegramChatId && job.botStatusMessageId) {
+        await editBotText(job.telegramChatId, job.botStatusMessageId, AR.bot.cancelledNotice(job.fileName));
+      }
+    }
+    return job;
+  }
+
+  if (action === 'pause') {
+    const idx = pendingQueue.indexOf(jobId);
+    if (idx >= 0) pendingQueue.splice(idx, 1);
+
+    const ctrl = activeControllers.get(jobId);
+    if (ctrl) {
+      ctrl.abort('PAUSED_BY_USER');
+    } else if (job.status === 'queued') {
+      job.status = 'paused';
+      job.queuePosition = 0;
+      await saveJob(job);
+    }
+    return job;
+  }
+
+  // resume
+  if (job.status === 'paused' || job.status === 'failed') {
+    job.status = 'queued';
+    job.errorMessageAr = null;
+    job.queuePosition = pendingQueue.length + 1;
+    await saveJob(job);
+    if (!pendingQueue.includes(job.id)) {
+      pendingQueue.push(job.id);
+    }
+    void pumpQueue();
+  }
+  return job;
+}
+
+export async function cancelJobFromTelegram(jobId: string, chatId: number): Promise<void> {
+  const job = await getJobById(jobId);
+  if (!job || job.telegramChatId !== chatId) return;
+  await controlJob(job.uid, jobId, 'cancel');
+}
+
+async function pumpQueue(): Promise<void> {
+  for (let i = 0; i < pendingQueue.length; ) {
+    const jobId = pendingQueue[i];
+    const job = await getJobById(jobId);
+    if (!job || job.status !== 'queued') {
+      pendingQueue.splice(i, 1);
+      continue;
+    }
+
+    const laneCap =
+      job.lane === 'heavy' ? CONFIG.maxConcurrentHeavyJobs : CONFIG.maxConcurrentLightJobs;
+    if (
+      countActiveInLane(job.lane) >= laneCap ||
+      countActiveForUser(job.uid) >= CONFIG.maxActiveJobsPerUser
+    ) {
+      i++;
+      continue;
+    }
+
+    pendingQueue.splice(i, 1);
+    const controller = new AbortController();
+    activeControllers.set(job.id, controller);
+    activeLaneByJob.set(job.id, job.lane);
+    activeUidByJob.set(job.id, job.uid);
+
+    void runJob(job, controller.signal).finally(() => {
+      activeControllers.delete(job.id);
+      activeLaneByJob.delete(job.id);
+      activeUidByJob.delete(job.id);
+      void pumpQueue();
+    });
+  }
+}
+
+async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
+  const user = await getUserByUid(job.uid);
+  if (!user) return;
+
+  job.status = 'running';
+  job.queuePosition = 0;
+  job.errorMessageAr = null;
+  await saveJob(job);
+
+  let lastPersistAt = 0;
+  const cancelMarkup = {
+    inline_keyboard: [[{ text: AR.buttons.cancel, callback_data: `cancel_${job.id}` }]],
+  };
+
+  const reportProgress = async (bytesTransferred: number, speedBps: number, folderName: string) => {
+    job.bytesTransferred = bytesTransferred;
+    job.speedBps = speedBps;
+    const now = Date.now();
+    if (now - lastPersistAt < CONFIG.progressPersistIntervalMs) return;
+    lastPersistAt = now;
+
+    await saveJob(job);
+    if (job.telegramChatId && job.botStatusMessageId) {
+      const pct =
+        job.totalBytes > 0 ? Math.min(99, Math.round((bytesTransferred / job.totalBytes) * 100)) : 0;
+      await editBotText(
+        job.telegramChatId,
+        job.botStatusMessageId,
+        AR.bot.progressNotice(
+          job.fileName,
+          pct,
+          formatBytesAr(bytesTransferred),
+          job.totalBytes > 0 ? formatBytesAr(job.totalBytes) : '',
+          `${formatBytesAr(speedBps)}/ث`,
+          folderName
+        ),
+        cancelMarkup
+      );
+    }
+  };
+
+  try {
+    if (job.source === 'telegram_file') {
+      // Zero-Disk Streaming: Telegram MTProto -> Google Drive (>1 GB safe + resumable)
+      const folder = await resolveTargetFolder(
+        user.uid,
+        job.driveFolderId || user.settings.defaultFolderId,
+        job.driveFolderName || user.settings.defaultFolderName,
+        job.mimeType,
+        user.settings.autoCategorize
+      );
+      job.driveFolderId = folder.id;
+      job.driveFolderName = folder.name;
+
+      if (user.settings.skipDuplicates && !job.driveResumableUri) {
+        const dup = await findDuplicateInFolder(user.uid, folder.id, job.fileName, job.totalBytes);
+        if (dup) {
+          job.status = 'completed';
+          job.bytesTransferred = job.totalBytes;
+          job.driveFileId = dup.id;
+          job.driveWebViewLink = dup.webViewLink || null;
+          await saveJob(job);
+          if (job.telegramChatId && job.botStatusMessageId) {
+            await editBotText(
+              job.telegramChatId,
+              job.botStatusMessageId,
+              AR.bot.duplicateNotice(job.fileName, folder.name)
+            );
+          }
+          await sendPushNotification(user.fcmToken, 'الملف موجود مسبقاً', `${job.fileName} في ${folder.name}`);
+          return;
+        }
+      }
+
+      let initialOffset = 0;
+      let sessionUri = job.driveResumableUri || '';
+      if (sessionUri) {
+        initialOffset = await queryResumableUploadOffset(sessionUri, job.totalBytes, signal);
+      }
+      if (!sessionUri || initialOffset === 0) {
+        sessionUri = await createResumableUploadSession(
+          user.uid,
+          job.fileName,
+          job.mimeType,
+          folder.id,
+          job.totalBytes,
+          signal
+        );
+        job.driveResumableUri = sessionUri;
+        await saveJob(job);
+      }
+
+      const sourceStream = streamTelegramFileViaMtproto(job, initialOffset, signal);
+      const uploaded = await streamChunksToDrive({
+        job,
+        sessionUri,
+        chunkSource: sourceStream,
+        initialOffset,
+        signal,
+        onProgress: (b, s) => reportProgress(b, s, folder.name),
+      });
+
+      job.status = 'completed';
+      job.bytesTransferred = job.totalBytes || job.bytesTransferred;
+      job.driveFileId = uploaded.id;
+      job.driveWebViewLink = uploaded.webViewLink || null;
+      job.driveResumableUri = null;
+      await saveJob(job);
+
+      if (job.telegramChatId && job.botStatusMessageId) {
+        await editBotText(
+          job.telegramChatId,
+          job.botStatusMessageId,
+          AR.bot.completedNotice(job.fileName, folder.name)
+        );
+      }
+      await sendPushNotification(user.fcmToken, 'اكتمل النقل إلى درايف', job.fileName, {
+        jobId: job.id,
+      });
+      return;
+    }
+
+    // Social Media URL -> Drive or Telegram
+    if (!job.mediaUrl) throw new Error('MISSING_MEDIA_URL');
+    const downloaded = await downloadMediaToTemp({
+      url: job.mediaUrl,
+      quality: job.quality || '720',
+      signal,
+    });
+
+    try {
+      job.fileName = downloaded.fileName;
+      job.mimeType = downloaded.mimeType;
+      job.totalBytes = downloaded.sizeBytes;
+      await saveJob(job);
+
+      if (job.destination === 'telegram') {
+        if (!user.telegramChatId) throw new Error('TELEGRAM_NOT_LINKED');
+        await sendLocalFileToTelegram(
+          user.telegramChatId,
+          downloaded.filePath,
+          downloaded.fileName,
+          `اكتمل التحميل: ${downloaded.fileName}`
+        );
+        job.status = 'completed';
+        job.bytesTransferred = downloaded.sizeBytes;
+        await saveJob(job);
+        await sendPushNotification(user.fcmToken, 'تم الإرسال إلى تليجرام', downloaded.fileName, {
+          jobId: job.id,
+        });
+      } else {
+        const folder = await resolveTargetFolder(
+          user.uid,
+          job.driveFolderId || user.settings.defaultFolderId,
+          job.driveFolderName || user.settings.defaultFolderName,
+          downloaded.mimeType,
+          user.settings.autoCategorize
+        );
+        const sessionUri = await createResumableUploadSession(
+          user.uid,
+          downloaded.fileName,
+          downloaded.mimeType,
+          folder.id,
+          downloaded.sizeBytes,
+          signal
+        );
+        const fileStream = fs.createReadStream(downloaded.filePath, { highWaterMark: 1024 * 1024 });
+        const uploaded = await streamChunksToDrive({
+          job,
+          sessionUri,
+          chunkSource: fileStream,
+          initialOffset: 0,
+          signal,
+          onProgress: (b, s) => reportProgress(b, s, folder.name),
+        });
+        job.status = 'completed';
+        job.bytesTransferred = downloaded.sizeBytes;
+        job.driveFileId = uploaded.id;
+        job.driveWebViewLink = uploaded.webViewLink || null;
+        await saveJob(job);
+        await sendPushNotification(user.fcmToken, 'اكتمل الحفظ في درايف', downloaded.fileName, {
+          jobId: job.id,
+        });
+      }
+    } finally {
+      downloaded.cleanup();
+    }
+  } catch (err) {
+    const reasonStr = String((err as any)?.message || err || '');
+    if (reasonStr.includes('PAUSED_BY_USER')) {
+      job.status = 'paused';
+      job.errorMessageAr = null;
+      await saveJob(job);
+      if (job.telegramChatId && job.botStatusMessageId) {
+        await editBotText(job.telegramChatId, job.botStatusMessageId, AR.bot.pausedNotice(job.fileName));
+      }
+      return;
+    }
+
+    if (reasonStr.includes('CANCELLED_BY_USER')) {
+      job.status = 'cancelled';
+      job.driveResumableUri = null;
+      job.errorMessageAr = null;
+      await saveJob(job);
+      if (job.telegramChatId && job.botStatusMessageId) {
+        await editBotText(job.telegramChatId, job.botStatusMessageId, AR.bot.cancelledNotice(job.fileName));
+      }
+      return;
+    }
+
+    const errorAr = mapErrorToArabic(err);
+    job.status = 'failed';
+    job.errorMessageAr = errorAr;
+    await saveJob(job);
+
+    if (job.telegramChatId && job.botStatusMessageId) {
+      await editBotText(
+        job.telegramChatId,
+        job.botStatusMessageId,
+        AR.bot.failedNotice(job.fileName, errorAr)
+      );
+    }
+    await sendPushNotification(user.fcmToken, 'تعذّر النقل', `${job.fileName}: ${errorAr}`, {
+      jobId: job.id,
+    });
+  }
+}

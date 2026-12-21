@@ -1,0 +1,219 @@
+import admin from 'firebase-admin';
+import { CONFIG } from './config.js';
+import { DEFAULT_USER_SETTINGS, TransferJob, UserAccount, UserSettings } from './types.js';
+
+let initialized = false;
+
+export function initFirebaseAdmin(): void {
+  if (initialized) return;
+  if (admin.apps.length > 0) {
+    initialized = true;
+    return;
+  }
+
+  if (CONFIG.firebaseServiceAccountJson) {
+    const credObj = JSON.parse(CONFIG.firebaseServiceAccountJson);
+    admin.initializeApp({
+      credential: admin.credential.cert(credObj),
+    });
+  } else {
+    // Allows running with GOOGLE_APPLICATION_CREDENTIALS or local ADC
+    admin.initializeApp();
+  }
+  initialized = true;
+}
+
+export function getDb(): FirebaseFirestore.Firestore {
+  initFirebaseAdmin();
+  return admin.firestore();
+}
+
+export function getAuthAdmin(): admin.auth.Auth {
+  initFirebaseAdmin();
+  return admin.auth();
+}
+
+export async function isEmailAllowed(email: string): Promise<boolean> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return false;
+  if (CONFIG.adminEmail && normalized === CONFIG.adminEmail) return true;
+
+  const doc = await getDb().collection('allowed_members').doc(normalized).get();
+  return doc.exists && doc.data()?.enabled !== false;
+}
+
+export async function listAllowedMembers(): Promise<{ email: string; addedAt: number; note?: string }[]> {
+  const snap = await getDb().collection('allowed_members').orderBy('addedAt', 'desc').get();
+  return snap.docs.map((d) => ({
+    email: d.id,
+    addedAt: Number(d.data().addedAt || 0),
+    note: d.data().note ? String(d.data().note) : undefined,
+  }));
+}
+
+export async function addAllowedMember(email: string, note?: string): Promise<void> {
+  const normalized = email.trim().toLowerCase();
+  const current = await listAllowedMembers();
+  const exists = current.some((m) => m.email === normalized);
+  if (!exists && current.length >= CONFIG.maxAllowedUsers) {
+    throw new Error(`MAX_MEMBERS_REACHED_${CONFIG.maxAllowedUsers}`);
+  }
+  await getDb().collection('allowed_members').doc(normalized).set({
+    email: normalized,
+    enabled: true,
+    note: (note || '').trim(),
+    addedAt: Date.now(),
+  });
+}
+
+export async function removeAllowedMember(email: string): Promise<void> {
+  const normalized = email.trim().toLowerCase();
+  if (normalized === CONFIG.adminEmail) {
+    throw new Error('CANNOT_REMOVE_ADMIN');
+  }
+  await getDb().collection('allowed_members').doc(normalized).delete();
+}
+
+export async function getOrCreateUserAccount(
+  uid: string,
+  email: string,
+  displayName: string
+): Promise<UserAccount> {
+  const ref = getDb().collection('users').doc(uid);
+  const snap = await ref.get();
+  const isAdmin = Boolean(CONFIG.adminEmail && email.trim().toLowerCase() === CONFIG.adminEmail);
+
+  if (snap.exists) {
+    const data = snap.data() as UserAccount;
+    const mergedSettings: UserSettings = { ...DEFAULT_USER_SETTINGS, ...(data.settings || {}) };
+    return {
+      ...data,
+      uid,
+      email: data.email || email,
+      displayName: data.displayName || displayName,
+      isAdmin,
+      settings: mergedSettings,
+    };
+  }
+
+  const now = Date.now();
+  const account: UserAccount = {
+    uid,
+    email: email.trim().toLowerCase(),
+    displayName: displayName || email.split('@')[0],
+    isAdmin,
+    driveLinked: false,
+    driveRefreshTokenEnc: null,
+    driveAccessTokenEnc: null,
+    driveAccessTokenExpiresAt: null,
+    telegramChatId: null,
+    telegramUsername: null,
+    fcmToken: null,
+    settings: { ...DEFAULT_USER_SETTINGS },
+    createdAt: now,
+    updatedAt: now,
+  };
+  await ref.set(account);
+  return account;
+}
+
+export async function getUserByUid(uid: string): Promise<UserAccount | null> {
+  const snap = await getDb().collection('users').doc(uid).get();
+  if (!snap.exists) return null;
+  const data = snap.data() as UserAccount;
+  return {
+    ...data,
+    uid,
+    settings: { ...DEFAULT_USER_SETTINGS, ...(data.settings || {}) },
+  };
+}
+
+export async function getUserByTelegramChatId(chatId: number): Promise<UserAccount | null> {
+  const snap = await getDb()
+    .collection('users')
+    .where('telegramChatId', '==', chatId)
+    .limit(1)
+    .get();
+  if (snap.empty) return null;
+  const doc = snap.docs[0];
+  const data = doc.data() as UserAccount;
+  return {
+    ...data,
+    uid: doc.id,
+    settings: { ...DEFAULT_USER_SETTINGS, ...(data.settings || {}) },
+  };
+}
+
+export async function updateUserFields(uid: string, fields: Partial<UserAccount>): Promise<void> {
+  await getDb()
+    .collection('users')
+    .doc(uid)
+    .set({ ...fields, updatedAt: Date.now() }, { merge: true });
+}
+
+export async function saveTelegramLinkToken(token: string, uid: string): Promise<void> {
+  await getDb().collection('telegram_link_tokens').doc(token).set({
+    uid,
+    expiresAt: Date.now() + CONFIG.telegramLinkTtlMs,
+    createdAt: Date.now(),
+  });
+}
+
+export async function consumeTelegramLinkToken(token: string): Promise<string | null> {
+  const ref = getDb().collection('telegram_link_tokens').doc(token);
+  const snap = await ref.get();
+  if (!snap.exists) return null;
+  const data = snap.data() as { uid: string; expiresAt: number };
+  await ref.delete().catch(() => {});
+  if (!data.uid || Date.now() > data.expiresAt) return null;
+  return data.uid;
+}
+
+export async function saveJob(job: TransferJob): Promise<void> {
+  await getDb()
+    .collection('jobs')
+    .doc(job.id)
+    .set({ ...job, updatedAt: Date.now() }, { merge: true });
+}
+
+export async function getJobById(jobId: string): Promise<TransferJob | null> {
+  const snap = await getDb().collection('jobs').doc(jobId).get();
+  if (!snap.exists) return null;
+  return snap.data() as TransferJob;
+}
+
+export async function listUserJobs(uid: string, limitCount: number = 40): Promise<TransferJob[]> {
+  const snap = await getDb()
+    .collection('jobs')
+    .where('uid', '==', uid)
+    .orderBy('createdAt', 'desc')
+    .limit(limitCount)
+    .get();
+  return snap.docs.map((d) => d.data() as TransferJob);
+}
+
+export async function deleteJobDoc(jobId: string): Promise<void> {
+  await getDb().collection('jobs').doc(jobId).delete();
+}
+
+export async function sendPushNotification(
+  fcmToken: string | null | undefined,
+  title: string,
+  body: string,
+  data?: Record<string, string>
+): Promise<void> {
+  if (!fcmToken) return;
+  try {
+    initFirebaseAdmin();
+    await admin.messaging().send({
+      token: fcmToken,
+      notification: { title, body },
+      data,
+      android: {
+        priority: 'high',
+      },
+    });
+  } catch (err) {
+    console.warn('[FCM] Failed to send notification:', (err as Error).message);
+  }
+}

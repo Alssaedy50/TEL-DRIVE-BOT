@@ -1,0 +1,2 @@
+-keepattributes *Annotation*
+-keep class com.alssaedy.teledrive.data.** { *; }
