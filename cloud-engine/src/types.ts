@@ -55,6 +55,7 @@ export interface TransferJob {
   // Source metadata
   telegramChatId?: number | null;
   telegramMessageId?: number | null;
+  telegramFileId?: string | null;
   botStatusMessageId?: number | null;
   mediaUrl?: string | null;
   quality?: MediaQuality;

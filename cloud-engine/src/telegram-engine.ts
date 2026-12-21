@@ -25,6 +25,7 @@ export type OnIncomingTelegramJob = (
     fileName: string;
     mimeType: string;
     totalBytes: number;
+    telegramFileId?: string;
     mediaUrl?: string;
   }
 ) => Promise<void>;
@@ -265,6 +266,7 @@ async function handleUpdate(
       fileName,
       mimeType,
       totalBytes,
+      telegramFileId: String(doc?.file_id || photo?.file_id || '') || undefined,
     });
     return;
   }
@@ -348,4 +350,35 @@ export async function sendLocalFileToTelegram(
     forceDocument: stat.size > 50 * 1024 * 1024,
     attributes: [new Api.DocumentAttributeFilename({ fileName })],
   });
+}
+
+/**
+ * Automatic Bot API streaming fallback for files <= 20 MB if MTProto is temporarily disconnected.
+ */
+export async function* streamTelegramFileViaBotApi(
+  fileId: string,
+  signal: AbortSignal
+): AsyncGenerator<Uint8Array> {
+  const info = await telegramBotApi<{ file_path?: string }>('getFile', { file_id: fileId }, signal);
+  if (!info?.file_path) {
+    throw new Error('BOT_API_FILE_PATH_MISSING');
+  }
+  const downloadUrl = `https://api.telegram.org/file/bot${CONFIG.telegramBotToken}/${info.file_path}`;
+  const res = await fetch(downloadUrl, { signal });
+  if (!res.ok || !res.body) {
+    throw new Error(`BOT_API_DOWNLOAD_${res.status}`);
+  }
+  const reader = res.body.getReader();
+  try {
+    while (true) {
+      if (signal.aborted) {
+        throw new Error(String(signal.reason || 'CANCELLED_BY_USER'));
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) yield value;
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }

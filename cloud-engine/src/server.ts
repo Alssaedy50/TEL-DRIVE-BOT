@@ -321,6 +321,7 @@ async function bootstrap(): Promise<void> {
         totalBytes: payload.totalBytes,
         telegramChatId: payload.chatId,
         telegramMessageId: payload.messageId,
+        telegramFileId: payload.telegramFileId,
         mediaUrl: payload.mediaUrl,
         quality: user.settings.defaultQuality,
       });

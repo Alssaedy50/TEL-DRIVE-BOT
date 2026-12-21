@@ -20,6 +20,8 @@ import {
   editBotText,
   sendBotText,
   sendLocalFileToTelegram,
+  isMtprotoReady,
+  streamTelegramFileViaBotApi,
   streamTelegramFileViaMtproto,
 } from './telegram-engine.js';
 import { JobDestination, JobSource, MediaQuality, TransferJob } from './types.js';
@@ -64,6 +66,7 @@ export async function enqueueJob(opts: {
   totalBytes: number;
   telegramChatId?: number | null;
   telegramMessageId?: number | null;
+  telegramFileId?: string | null;
   mediaUrl?: string | null;
   quality?: MediaQuality;
   folderId?: string | null;
@@ -89,6 +92,7 @@ export async function enqueueJob(opts: {
     queuePosition: pendingQueue.length + 1,
     telegramChatId: opts.telegramChatId ?? user?.telegramChatId ?? null,
     telegramMessageId: opts.telegramMessageId ?? null,
+    telegramFileId: opts.telegramFileId ?? null,
     botStatusMessageId: null,
     mediaUrl: opts.mediaUrl ?? null,
     quality: opts.quality || user?.settings.defaultQuality || '720',
@@ -306,7 +310,15 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
         await saveJob(job);
       }
 
-      const sourceStream = streamTelegramFileViaMtproto(job, initialOffset, signal);
+      const useBotApiFallback =
+        !isMtprotoReady() &&
+        Boolean(job.telegramFileId) &&
+        initialOffset === 0 &&
+        job.totalBytes > 0 &&
+        job.totalBytes <= CONFIG.botApiMaxDownloadBytes;
+      const sourceStream = useBotApiFallback
+        ? streamTelegramFileViaBotApi(job.telegramFileId!, signal)
+        : streamTelegramFileViaMtproto(job, initialOffset, signal);
       const uploaded = await streamChunksToDrive({
         job,
         sessionUri,

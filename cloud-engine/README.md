@@ -1,16 +1,21 @@
-# محرك النقل السحابي — TeleDrive Cloud Engine
+---
+title: Naqel Cloud Engine
+emoji: ☁️
+colorFrom: blue
+colorTo: teal
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
+# محرك النقل السحابي — ناقل (Naqel Cloud Engine)
 
 خادم خلفي نظيف وخفيف يعمل داخل حاوية Docker مخصص لتطبيق أندرويد (Kotlin) وبوت تليجرام واحد مشترك، مصمم للعمل مجاناً لما يصل إلى 50 مستخدماً مع دعم بث ملفات تليجرام التي تتجاوز 1 جيجابايت مباشرة إلى Google Drive بدون حفظها على القرص.
 
-## المزايا الأساسية
-- بث مباشر بالأجزاء (8 ميجابايت لكل جزء) لملفات تليجرام الكبيرة (أكثر من 1 جيجابايت) مع استئناف تلقائي من آخر نقطة محفوظة عند انقطاع الشبكة.
-- بوت تليجرام واحد مشترك لجميع الأعضاء مع عزل كامل لحساب درايف ومجلدات وإعدادات كل مستخدم.
-- كافة الإعدادات وإدارة الأعضاء الـ 50 تتم من داخل تطبيق الكوتلن فقط (بدون موقع ويب).
-- مصادقة إلزامية عبر Firebase ID Token وتشفير رموز Google Drive بخوارزمية AES-256-GCM.
-- واجهة رسائل عربية صافية بالكامل خالية من المصطلحات التقنية.
+## المتغيرات المطلوبة فقط في Hugging Face Secrets (4 متغيرات)
+- **TELEGRAM_BOT_TOKEN**: توكن البوت المشترك من BotFather.
+- **GOOGLE_CLIENT_SECRET**: سر عميل OAuth من Google Cloud Console.
+- **FIREBASE_SERVICE_ACCOUNT_JSON**: محتوى ملف مفتاح حساب الخدمة من Firebase Console.
+- **ADMIN_EMAIL**: بريدك الإلكتروني في جوجل لإدارة الأصدقاء الـ 50 من داخل التطبيق.
 
-## خطوات النشر المجاني (Hugging Face Spaces أو Oracle VPS)
-1. أنشئ مشروع Firebase مجاني (خطة Spark) وفعّل Authentication (تسجيل الدخول بجوجل) و Firestore و Cloud Messaging.
-2. في Google Cloud Console، فعّل Google Drive API وأنشئ OAuth Web Client، واضبط شاشة الموافقة على وضع الإنتاج (Production) بصلاحية drive.file فقط حتى لا تنتهي صلاحية الربط بعد 7 أيام.
-3. انسخ القيم المطلوبة من ملف .env.example إلى متغيرات البيئة في Hugging Face Space (نوع Docker) أو الخادم المجاني.
-4. أضف خدمة فحص دورية مجانية (مثل UptimeRobot) على المسار /health كل 15 دقيقة لضمان بقاء البوت مستجيباً دائماً.
+*(ملاحظة: قيم TELEGRAM_API_ID و TELEGRAM_API_HASH و GOOGLE_CLIENT_ID مدمجة افتراضياً من نظامك السابق، ويمكنك إضافة TOKEN_ENCRYPTION_KEY اختيارياً لتشفير مخصص).*
