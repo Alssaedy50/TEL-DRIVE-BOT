@@ -1,0 +1,5 @@
+{
+  "name": "tel-drive-bot",
+  "main": "cloudflare-worker/worker.js",
+  "compatibility_date": "2026-01-01"
+}
