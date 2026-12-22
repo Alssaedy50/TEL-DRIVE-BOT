@@ -34,7 +34,7 @@ class LocalDownloadWorker(
         val fileName = inputData.getString(KEY_FILE_NAME) ?: "media_${System.currentTimeMillis()}.mp4"
         val mimeType = inputData.getString(KEY_MIME_TYPE) ?: "video/mp4"
 
-        setForeground(createForegroundInfo(fileName, 0))
+        runCatching { setForeground(createForegroundInfo(fileName, 0)) }
 
         return try {
             val req = Request.Builder().url(url).get().build()
@@ -71,7 +71,7 @@ class LocalDownloadWorker(
                             val pct = ((copied * 100) / total).toInt().coerceIn(0, 100)
                             if (pct != lastPct && pct % 5 == 0) {
                                 lastPct = pct
-                                setForeground(createForegroundInfo(fileName, pct))
+                                runCatching { setForeground(createForegroundInfo(fileName, pct)) }
                             }
                         }
                     }

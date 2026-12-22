@@ -232,6 +232,14 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
   job.status = 'running';
   job.queuePosition = 0;
   job.errorMessageAr = null;
+  if (job.telegramChatId && !job.botStatusMessageId && job.source === 'telegram_file') {
+    const msgId = await sendBotText(
+      job.telegramChatId,
+      AR.bot.queuedNotice(job.fileName, 1),
+      { inline_keyboard: [[{ text: AR.buttons.cancel, callback_data: `cancel_${job.id}` }]] }
+    );
+    if (msgId) job.botStatusMessageId = msgId;
+  }
   await saveJob(job);
 
   let lastPersistAt = 0;
@@ -442,6 +450,7 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
       return;
     }
 
+    console.error(`[Job] Failed ${job.id} (${job.source} -> ${job.destination}):`, reasonStr.slice(0, 400));
     const errorAr = mapErrorToArabic(err);
     job.status = 'failed';
     job.errorMessageAr = errorAr;

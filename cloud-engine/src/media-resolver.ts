@@ -101,26 +101,43 @@ export async function downloadMediaToTemp(opts: {
   };
 
   const outTemplate = path.join(tempDir, '%(title).80s.%(ext)s');
-  const args = ['--no-playlist', '--no-warnings', '-o', outTemplate];
+  const isYoutube = /youtu\.?be/i.test(opts.url);
 
-  if (opts.quality === 'audio') {
-    args.push('-f', 'bestaudio[ext=m4a]/bestaudio', '--extract-audio', '--audio-format', 'm4a');
-  } else if (opts.quality === 'best') {
-    args.push('-f', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best', '--merge-output-format', 'mp4');
-  } else {
-    const h = Number(opts.quality) || 720;
-    args.push(
-      '-f',
-      `bestvideo[height<=${h}][ext=mp4]+bestaudio[ext=m4a]/best[height<=${h}][ext=mp4]/best[height<=${h}]/best`,
-      '--merge-output-format',
-      'mp4'
-    );
-  }
+  const buildArgs = (clientProfile: string, relaxedFormat: boolean): string[] => {
+    const a = [
+      '--no-playlist',
+      '--no-warnings',
+      '--no-check-certificates',
+      '--geo-bypass',
+      '--js-runtimes',
+      'node',
+      '-o',
+      outTemplate,
+    ];
+    if (isYoutube && clientProfile) {
+      a.push('--extractor-args', `youtube:player_client=${clientProfile}`);
+    }
+    if (opts.quality === 'audio') {
+      a.push('-f', 'bestaudio[ext=m4a]/bestaudio/best', '--extract-audio', '--audio-format', 'm4a');
+    } else if (relaxedFormat) {
+      a.push('-f', 'best[ext=mp4]/best', '--merge-output-format', 'mp4');
+    } else if (opts.quality === 'best') {
+      a.push('-f', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best', '--merge-output-format', 'mp4');
+    } else {
+      const h = Number(opts.quality) || 720;
+      a.push(
+        '-f',
+        `bestvideo[height<=${h}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`,
+        '--merge-output-format',
+        'mp4'
+      );
+    }
+    a.push(opts.url);
+    return a;
+  };
 
-  args.push(opts.url);
-
-  try {
-    await new Promise<void>((resolve, reject) => {
+  const runYtDlp = (args: string[]) =>
+    new Promise<void>((resolve, reject) => {
       const child = spawn('yt-dlp', args, { stdio: ['ignore', 'pipe', 'pipe'] });
       let stderr = '';
       child.stderr.on('data', (d) => {
@@ -143,6 +160,29 @@ export async function downloadMediaToTemp(opts: {
         else reject(new Error(stderr.trim() || `YT_DLP_EXIT_${code}`));
       });
     });
+
+  const attempts = isYoutube
+    ? [
+        buildArgs('android_vr,tv_embedded', false),
+        buildArgs('tv,mweb,ios', false),
+        buildArgs('android_vr', true),
+      ]
+    : [buildArgs('', false), buildArgs('', true)];
+
+  try {
+    let lastErr: unknown = null;
+    for (const args of attempts) {
+      try {
+        await runYtDlp(args);
+        lastErr = null;
+        break;
+      } catch (err) {
+        if (opts.signal.aborted) throw err;
+        lastErr = err;
+        console.warn('[yt-dlp] Attempt failed, trying fallback:', String((err as Error)?.message || err).slice(0, 220));
+      }
+    }
+    if (lastErr) throw lastErr;
 
     const files = fs.readdirSync(tempDir).filter((f) => !f.endsWith('.part'));
     if (files.length === 0) {

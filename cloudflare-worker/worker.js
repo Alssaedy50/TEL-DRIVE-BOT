@@ -295,6 +295,141 @@ async function fsDelete(env, docPath) {
   });
 }
 
+async function fsFindUserByTelegramChatId(env, chatId) {
+  const token = await getServiceAccountToken(env);
+  const dbId = (env.FIRESTORE_DATABASE_ID || FIRESTORE_DB_ID).trim();
+  const queryUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${encodeURIComponent(dbId)}/documents:runQuery`;
+  const res = await fetch(queryUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'users' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'telegramChatId' },
+            op: 'EQUAL',
+            value: { integerValue: String(chatId) },
+          },
+        },
+        limit: 1,
+      },
+    }),
+  });
+  if (!res.ok) return null;
+  const rows = await res.json().catch(() => []);
+  const hit = Array.isArray(rows) ? rows.find((r) => r && r.document && r.document.fields) : null;
+  if (!hit) return null;
+  return fromFsVal({ mapValue: { fields: hit.document.fields } });
+}
+
+async function ingestTelegramUpdateInFirestore(update, env) {
+  const msg = update && update.message;
+  if (!msg || !msg.chat || !msg.chat.id) return false;
+  const chatId = Number(msg.chat.id);
+  const text = String(msg.text || msg.caption || '').trim();
+  // Let worker handle /start linking or callback_query directly
+  if (text.startsWith('/start')) return false;
+
+  const doc = msg.document || msg.video || msg.audio || msg.voice;
+  const photo = Array.isArray(msg.photo) && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1] : null;
+  const urlMatch = !doc && !photo ? text.match(/https?:\/\/[^\s]+/i) : null;
+  if (!doc && !photo && !urlMatch) return false;
+
+  const user = await fsFindUserByTelegramChatId(env, chatId);
+  if (!user || !user.uid) return false;
+
+  const settings = { ...DEFAULT_USER_SETTINGS, ...(user.settings || {}) };
+  const now = Date.now();
+  const jobId = `job_${now}_${randomHex(4)}`;
+
+  if (doc || photo) {
+    if (!user.driveLinked) return false;
+    const fileName =
+      (doc && doc.file_name) ||
+      (msg.video
+        ? `video_${msg.message_id}.mp4`
+        : msg.audio || msg.voice
+        ? `audio_${msg.message_id}.mp3`
+        : photo
+        ? `photo_${msg.message_id}.jpg`
+        : `file_${msg.message_id}.bin`);
+    const mimeType =
+      (doc && doc.mime_type) ||
+      (msg.video ? 'video/mp4' : msg.audio ? 'audio/mpeg' : photo ? 'image/jpeg' : 'application/octet-stream');
+    const totalBytes = Number((doc && doc.file_size) || (photo && photo.file_size) || 0);
+    const job = {
+      id: jobId,
+      uid: user.uid,
+      source: 'telegram_file',
+      destination: 'drive',
+      lane: totalBytes > 50 * 1024 * 1024 ? 'heavy' : 'light',
+      status: 'queued',
+      fileName,
+      mimeType,
+      totalBytes,
+      bytesTransferred: 0,
+      speedBps: 0,
+      queuePosition: 1,
+      telegramChatId: chatId,
+      telegramMessageId: Number(msg.message_id),
+      telegramFileId: String((doc && doc.file_id) || (photo && photo.file_id) || '') || null,
+      botStatusMessageId: null,
+      mediaUrl: null,
+      quality: settings.defaultQuality || '720',
+      driveFolderId: settings.defaultFolderId || null,
+      driveFolderName: settings.defaultFolderName || 'ملفات تليجرام',
+      driveResumableUri: null,
+      driveFileId: null,
+      driveWebViewLink: null,
+      errorMessageAr: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await fsSet(env, `jobs/${jobId}`, job, false);
+    return true;
+  }
+
+  if (urlMatch) {
+    const dest = settings.defaultDestination === 'telegram' ? 'telegram' : 'drive';
+    if (dest === 'drive' && !user.driveLinked) return false;
+    const job = {
+      id: jobId,
+      uid: user.uid,
+      source: 'media_url',
+      destination: dest,
+      lane: 'heavy',
+      status: 'queued',
+      fileName: 'ملف وسائط.mp4',
+      mimeType: 'video/mp4',
+      totalBytes: 0,
+      bytesTransferred: 0,
+      speedBps: 0,
+      queuePosition: 1,
+      telegramChatId: chatId,
+      telegramMessageId: Number(msg.message_id),
+      telegramFileId: null,
+      botStatusMessageId: null,
+      mediaUrl: urlMatch[0],
+      quality: settings.defaultQuality || '720',
+      driveFolderId: settings.defaultFolderId || null,
+      driveFolderName: settings.defaultFolderName || 'ملفات تليجرام',
+      driveResumableUri: null,
+      driveFileId: null,
+      driveWebViewLink: null,
+      errorMessageAr: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await fsSet(env, `jobs/${jobId}`, job, false);
+    return true;
+  }
+  return false;
+}
+
 async function fsList(env, collectionName, pageSize = 100) {
   const token = await getServiceAccountToken(env);
   const res = await fetch(`${fsBaseUrl(env)}/${collectionName}?pageSize=${pageSize}`, {
@@ -611,7 +746,19 @@ export default {
           return jsonResp({ ok: true, skipped: true });
         }
         ctx.waitUntil(
-          dispatchCloudWorker(env, { telegram_update: rawBody, max_minutes: '180' })
+          (async () => {
+            try {
+              const parsed = JSON.parse(rawBody);
+              const queuedDirectly = await ingestTelegramUpdateInFirestore(parsed, env);
+              if (queuedDirectly) {
+                await dispatchCloudWorker(env, { max_minutes: '180' });
+                return;
+              }
+            } catch {
+              // Fall back to worker-side handling below
+            }
+            await dispatchCloudWorker(env, { telegram_update: rawBody, max_minutes: '180' });
+          })()
         );
         return jsonResp({ ok: true });
       }
