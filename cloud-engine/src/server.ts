@@ -15,6 +15,7 @@ import {
   deleteJobDoc,
   getJobById,
   initFirebaseAdmin,
+  resolveFirestoreDatabase,
   listAllowedMembers,
   listUserJobs,
   removeAllowedMember,
@@ -304,6 +305,7 @@ app.delete('/api/admin/members/:email', requireAdmin, async (req, res) => {
 async function bootstrap(): Promise<void> {
   assertStartupConfig();
   initFirebaseAdmin();
+  await resolveFirestoreDatabase();
 
   const server = app.listen(CONFIG.port, () => {
     console.log(`[Engine] TeleDrive Cloud Engine listening on port ${CONFIG.port}`);

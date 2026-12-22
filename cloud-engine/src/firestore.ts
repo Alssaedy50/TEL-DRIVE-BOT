@@ -1,8 +1,12 @@
 import admin from 'firebase-admin';
+import { getFirestore } from 'firebase-admin/firestore';
 import { CONFIG } from './config.js';
 import { DEFAULT_USER_SETTINGS, TransferJob, UserAccount, UserSettings } from './types.js';
 
 let initialized = false;
+let resolvedProjectId = '';
+let resolvedDatabaseId = (process.env.FIRESTORE_DATABASE_ID || '').trim();
+let cachedDb: FirebaseFirestore.Firestore | null = null;
 
 export function initFirebaseAdmin(): void {
   if (initialized) return;
@@ -13,8 +17,10 @@ export function initFirebaseAdmin(): void {
 
   if (CONFIG.firebaseServiceAccountJson) {
     const credObj = JSON.parse(CONFIG.firebaseServiceAccountJson);
+    resolvedProjectId = String(credObj.project_id || '');
     admin.initializeApp({
       credential: admin.credential.cert(credObj),
+      projectId: resolvedProjectId || undefined,
     });
   } else {
     // Allows running with GOOGLE_APPLICATION_CREDENTIALS or local ADC
@@ -23,9 +29,59 @@ export function initFirebaseAdmin(): void {
   initialized = true;
 }
 
+export async function resolveFirestoreDatabase(): Promise<string> {
+  initFirebaseAdmin();
+  if (resolvedDatabaseId) {
+    cachedDb = getFirestore(admin.app(), resolvedDatabaseId);
+    return resolvedDatabaseId;
+  }
+
+  try {
+    const projectId = resolvedProjectId || admin.app().options.projectId || '';
+    const cred = admin.app().options.credential;
+    if (projectId && cred) {
+      const tokenResp = await cred.getAccessToken();
+      const accessToken = tokenResp?.access_token;
+      if (accessToken) {
+        const res = await fetch(
+          `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+            },
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { databases?: Array<{ name?: string }> };
+          const ids = (data.databases || [])
+            .map((d) => String(d.name || '').split('/').pop() || '')
+            .filter(Boolean);
+          if (ids.length > 0) {
+            resolvedDatabaseId = ids.includes('(default)') ? '(default)' : ids[0];
+            cachedDb = getFirestore(admin.app(), resolvedDatabaseId);
+            console.log(`[Firestore] Auto-selected database: ${resolvedDatabaseId}`);
+            return resolvedDatabaseId;
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[Firestore] Database auto-discovery skipped:', (err as Error).message);
+  }
+
+  resolvedDatabaseId = '(default)';
+  cachedDb = getFirestore(admin.app());
+  return resolvedDatabaseId;
+}
+
 export function getDb(): FirebaseFirestore.Firestore {
   initFirebaseAdmin();
-  return admin.firestore();
+  if (cachedDb) return cachedDb;
+  cachedDb = resolvedDatabaseId
+    ? getFirestore(admin.app(), resolvedDatabaseId)
+    : getFirestore(admin.app());
+  return cachedDb;
 }
 
 export function getAuthAdmin(): admin.auth.Auth {

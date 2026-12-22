@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { CONFIG } from './config.js';
 import {
   initFirebaseAdmin,
+  resolveFirestoreDatabase,
   listQueuedJobs,
   getJobById,
   saveJob,
@@ -124,7 +125,8 @@ async function main(): Promise<void> {
   }
 
   initFirebaseAdmin();
-  console.log('[Worker] Firebase Admin initialized.');
+  const dbId = await resolveFirestoreDatabase();
+  console.log(`[Worker] Firebase Admin initialized (Firestore DB: ${dbId}).`);
 
   const tgReady = await initTelegramForWorker(WEBHOOK_MODE);
   if (tgReady) {
