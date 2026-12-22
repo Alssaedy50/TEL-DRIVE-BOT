@@ -25,6 +25,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- Receive OAuth Custom Token callback from Cloudflare Worker -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="naqel" android:host="auth" />
+            </intent-filter>
+
             <!-- Receive shared links from YouTube, TikTok, Instagram, X, Telegram, etc. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

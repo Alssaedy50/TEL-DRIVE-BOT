@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -52,7 +53,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        extractSharedUrl(intent)
+        handleIncomingIntent(intent)
         requestNotificationsIfNeeded()
 
         setContent {
@@ -78,24 +79,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     val launchDriveAuthorization: () -> Unit = {
-                        val req = AuthorizationRequest.builder()
-                            .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/drive.file")))
-                            .requestOfflineAccess(BuildConfig.GOOGLE_WEB_CLIENT_ID)
-                            .build()
-                        Identity.getAuthorizationClient(this)
-                            .authorize(req)
-                            .addOnSuccessListener { res ->
-                                if (res.hasResolution()) {
-                                    res.pendingIntent?.let { pending ->
-                                        driveAuthLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
-                                    }
-                                } else {
-                                    res.serverAuthCode?.let { viewModel.handleDriveAuthCode(it) }
-                                }
-                            }
-                            .addOnFailureListener {
-                                viewModel.showMessage("تعذّر فتح نافذة ربط درايف.")
-                            }
+                        startBrowserGoogleAuth()
                     }
 
                     LaunchedEffect(state.messageAr) {
@@ -115,7 +99,15 @@ class MainActivity : ComponentActivity() {
                     } else {
                         var activeTab by remember { mutableIntStateOf(0) }
                         Scaffold(
-                            snackbarHost = { SnackbarHost(snackbarHostState) },
+                            snackbarHost = {
+                                SnackbarHost(snackbarHostState) { data ->
+                                    Snackbar(
+                                        snackbarData = data,
+                                        containerColor = Color(0xFF1E293B),
+                                        contentColor = Color.White
+                                    )
+                                }
+                            },
                             bottomBar = {
                                 NavigationBar(containerColor = CardDark, tonalElevation = 0.dp) {
                                     val tabs = listOf(
@@ -127,7 +119,7 @@ class MainActivity : ComponentActivity() {
                                     tabs.forEach { (index, label, icon) ->
                                         NavigationBarItem(
                                             selected = activeTab == index,
-                                            onClick = { activeTab = index },
+                                            onClick = { activeTab = index; if (index == 3) viewModel.checkServerHealth() },
                                             icon = { Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp)) },
                                             label = { Text(label, fontSize = 11.sp) }
                                         )
@@ -195,7 +187,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        extractSharedUrl(intent)
+        handleIncomingIntent(intent)
     }
 
     private fun requestNotificationsIfNeeded() {
@@ -208,10 +200,33 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun extractSharedUrl(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val data = intent.data
+        if (intent.action == Intent.ACTION_VIEW && data?.scheme == "naqel" && data.host == "auth") {
+            val err = data.getQueryParameter("error")
+            val token = data.getQueryParameter("token")
+            if (!err.isNullOrBlank()) {
+                viewModel.showMessage(err)
+                return
+            }
+            if (!token.isNullOrBlank()) {
+                lifecycleScope.launch {
+                    runCatching {
+                        FirebaseAuth.getInstance().signInWithCustomToken(token).await()
+                        viewModel.onSignedIn()
+                        viewModel.showMessage("تم تسجيل الدخول وربط درايف بنجاح.")
+                    }.onFailure { e ->
+                        viewModel.showMessage("تعذّر إتمام الجلسة: ${e.localizedMessage ?: "حاول مجدداً"}")
+                    }
+                }
+                return
+            }
+        }
+
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val shared = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-            val match = Regex("https?://\\S+").find(shared)?.value
+            val match = Regex("https?://\S+").find(shared)?.value
             if (!match.isNullOrBlank()) {
                 viewModel.setInputUrl(match)
             }
@@ -219,28 +234,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startGoogleSignIn() {
-        lifecycleScope.launch {
-            runCatching {
-                if (FirebaseApp.getApps(this@MainActivity).isEmpty()) {
-                    viewModel.showMessage("تعذّر تهيئة الدخول، يمكنك استخدام وضع التجربة مؤقتاً.")
-                    return@launch
-                }
-                val cm = CredentialManager.create(this@MainActivity)
-                val googleIdOption = GetGoogleIdOption.Builder()
-                    .setFilterByAuthorizedAccounts(false)
-                    .setServerClientId(BuildConfig.GOOGLE_WEB_CLIENT_ID)
-                    .build()
-                val req = GetCredentialRequest.Builder()
-                    .addCredentialOption(googleIdOption)
-                    .build()
-                val result = cm.getCredential(this@MainActivity, req)
-                val token = GoogleIdTokenCredential.createFrom(result.credential.data).idToken
-                val cred = GoogleAuthProvider.getCredential(token, null)
-                FirebaseAuth.getInstance().signInWithCredential(cred).await()
-                viewModel.onSignedIn()
-            }.onFailure {
-                viewModel.showMessage("تعذّر تسجيل الدخول بحساب جوجل. تأكد من الإنترنت أو جرّب وضع التجربة.")
-            }
+        startBrowserGoogleAuth()
+    }
+
+    private fun startBrowserGoogleAuth() {
+        val base = viewModel.state.value.serverUrl.trim().trimEnd('/')
+        if (!base.startsWith("http://") && !base.startsWith("https://")) {
+            viewModel.showMessage("رابط الخدمة السحابية غير مضبوط.")
+            return
+        }
+        runCatching {
+            val authUri = Uri.parse("$base/auth/google/start")
+            startActivity(Intent(Intent.ACTION_VIEW, authUri))
+        }.onFailure {
+            viewModel.showMessage("تعذّر فتح المتصفح لتسجيل الدخول.")
         }
     }
 }

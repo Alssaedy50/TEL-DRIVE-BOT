@@ -168,6 +168,50 @@ async function getServiceAccountToken(env) {
   return cachedSaToken;
 }
 
+async function createFirebaseCustomToken(uid, claims, env) {
+  if (!env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON غير مضبوط.');
+  }
+  const sa = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);
+  const now = Math.floor(Date.now() / 1000);
+  const header = b64urlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
+  const payload = b64urlEncode(
+    new TextEncoder().encode(
+      JSON.stringify({
+        iss: sa.client_email,
+        sub: sa.client_email,
+        aud: 'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit',
+        iat: now,
+        exp: now + 3600,
+        uid,
+        claims: claims || {},
+      })
+    )
+  );
+  const signingInput = `${header}.${payload}`;
+  const key = await crypto.subtle.importKey(
+    'pkcs8',
+    pemToArrayBuffer(sa.private_key),
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    key,
+    new TextEncoder().encode(signingInput)
+  );
+  return `${signingInput}.${b64urlEncode(new Uint8Array(sig))}`;
+}
+
+function authBridgeHtml(deepLink, titleAr, subtitleAr) {
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return new Response(
+    `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ناقل</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#090d16;color:#f8fafc;font-family:system-ui,sans-serif;text-align:center;padding:24px}.card{max-width:360px;background:#111827;border:1px solid #1f2937;border-radius:20px;padding:28px 20px}h2{margin:0 0 8px;font-size:20px}p{margin:0 0 20px;color:#94a3b8;font-size:14px}a{display:inline-block;background:#3b82f6;color:#fff;text-decoration:none;padding:12px 24px;border-radius:12px;font-weight:700;font-size:15px}</style></head><body><div class="card"><h2>${esc(titleAr)}</h2><p>${esc(subtitleAr)}</p><a href="${esc(deepLink)}">العودة إلى تطبيق ناقل</a></div><script>setTimeout(function(){window.location.href=${JSON.stringify(deepLink)};},150);</script></body></html>`,
+    { headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+  );
+}
+
 // Firestore REST value converters
 function toFsVal(v) {
   if (v === null || v === undefined) return { nullValue: null };
@@ -282,11 +326,18 @@ async function verifyFirebaseUser(request, env) {
   );
   const data = await res.json().catch(() => ({}));
   const fbUser = data.users && data.users[0];
-  if (!res.ok || !fbUser || !fbUser.localId || !fbUser.email) {
+  if (!res.ok || !fbUser || !fbUser.localId) {
     return { error: jsonResp({ errorAr: 'انتهت جلسة الدخول، يرجى إعادة تسجيل الدخول.' }, 401) };
   }
 
-  const email = String(fbUser.email).trim().toLowerCase();
+  const uidLookup = String(fbUser.localId);
+  const existingDoc = await fsGet(env, `users/${uidLookup}`);
+  const rawEmail = fbUser.email || (existingDoc && existingDoc.email) || '';
+  if (!rawEmail) {
+    return { error: jsonResp({ errorAr: 'انتهت جلسة الدخول، يرجى إعادة تسجيل الدخول.' }, 401) };
+  }
+
+  const email = String(rawEmail).trim().toLowerCase();
   const adminEmail = (env.ADMIN_EMAIL || '').trim().toLowerCase();
   const isAdmin = Boolean(adminEmail && email === adminEmail);
 
@@ -304,7 +355,7 @@ async function verifyFirebaseUser(request, env) {
 
   const uid = String(fbUser.localId);
   const displayName = String(fbUser.displayName || email.split('@')[0]);
-  let account = await fsGet(env, `users/${uid}`);
+  let account = existingDoc;
   const now = Date.now();
   if (!account) {
     account = {
@@ -430,6 +481,128 @@ export default {
           mode: 'github-actions-bridge',
           botUsername: (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim(),
         });
+      }
+
+      // Browser OAuth Sign-In + Drive Linking (works on all Android devices with zero SHA-1 needed)
+      if (request.method === 'GET' && path === '/auth/google/start') {
+        const clientId = (env.GOOGLE_CLIENT_ID || DEFAULT_GOOGLE_CLIENT_ID).trim();
+        const redirectUri = `${url.origin}/auth/google/callback`;
+        const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+        authUrl.searchParams.set('client_id', clientId);
+        authUrl.searchParams.set('redirect_uri', redirectUri);
+        authUrl.searchParams.set('response_type', 'code');
+        authUrl.searchParams.set(
+          'scope',
+          'openid email profile https://www.googleapis.com/auth/drive.file'
+        );
+        authUrl.searchParams.set('access_type', 'offline');
+        authUrl.searchParams.set('prompt', 'consent select_account');
+        return Response.redirect(authUrl.toString(), 302);
+      }
+
+      if (request.method === 'GET' && path === '/auth/google/callback') {
+        const errParam = url.searchParams.get('error');
+        if (errParam) {
+          return authBridgeHtml(
+            `naqel://auth?error=${encodeURIComponent('تم إلغاء تسجيل الدخول.')}`,
+            'تم إلغاء الدخول',
+            'يمكنك العودة للتطبيق والمحاولة مرة أخرى.'
+          );
+        }
+        const code = (url.searchParams.get('code') || '').trim();
+        if (!code) {
+          return authBridgeHtml(
+            `naqel://auth?error=${encodeURIComponent('رمز الدخول غير مكتمل.')}`,
+            'تعذّر الدخول',
+            'لم يصل رمز التحقق من جوجل.'
+          );
+        }
+
+        const clientId = (env.GOOGLE_CLIENT_ID || DEFAULT_GOOGLE_CLIENT_ID).trim();
+        const clientSecret = (env.GOOGLE_CLIENT_SECRET || '').trim();
+        const redirectUri = `${url.origin}/auth/google/callback`;
+
+        const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            code,
+            client_id: clientId,
+            client_secret: clientSecret,
+            redirect_uri: redirectUri,
+            grant_type: 'authorization_code',
+          }),
+        });
+        const tokenData = await tokenRes.json().catch(() => ({}));
+        if (!tokenRes.ok || !tokenData.access_token) {
+          return authBridgeHtml(
+            `naqel://auth?error=${encodeURIComponent('تعذّر التحقق من حساب جوجل.')}`,
+            'تعذّر التحقق',
+            'تأكد من إضافة رابط التحويل في Google Cloud ثم حاول مجدداً.'
+          );
+        }
+
+        const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+          headers: { Authorization: `Bearer ${tokenData.access_token}` },
+        });
+        const profile = await userInfoRes.json().catch(() => ({}));
+        const email = String(profile.email || '').trim().toLowerCase();
+        const sub = String(profile.sub || '').trim();
+        const displayName = String(profile.name || email.split('@')[0] || 'مستخدم');
+        if (!email || !sub) {
+          return authBridgeHtml(
+            `naqel://auth?error=${encodeURIComponent('تعذّر قراءة البريد الإلكتروني.')}`,
+            'تعذّر الدخول',
+            'لم يتمكن التطبيق من قراءة بريد حسابك.'
+          );
+        }
+
+        const adminEmail = (env.ADMIN_EMAIL || '').trim().toLowerCase();
+        const isAdmin = Boolean(adminEmail && email === adminEmail);
+        if (!isAdmin) {
+          const allowed = await fsGet(env, `allowed_members/${encodeURIComponent(email)}`);
+          if (!allowed) {
+            return authBridgeHtml(
+              `naqel://auth?error=${encodeURIComponent('هذا الحساب غير مضاف في قائمة الأصدقاء المصرح لهم.')}`,
+              'الحساب غير مصرح له',
+              'اطلب من المدير إضافة بريدك في قائمة الأصدقاء.'
+            );
+          }
+        }
+
+        const uid = `g_${sub}`;
+        const now = Date.now();
+        const existing = await fsGet(env, `users/${uid}`);
+        const patch = {
+          uid,
+          email,
+          displayName,
+          isAdmin,
+          driveLinked: true,
+          driveAccessTokenEnc: await encryptSecret(tokenData.access_token, env),
+          driveAccessTokenExpiresAt: now + Number(tokenData.expires_in || 3600) * 1000,
+          updatedAt: now,
+        };
+        if (tokenData.refresh_token) {
+          patch.driveRefreshTokenEnc = await encryptSecret(tokenData.refresh_token, env);
+        }
+        if (!existing) {
+          patch.telegramChatId = null;
+          patch.telegramUsername = null;
+          patch.fcmToken = null;
+          patch.settings = { ...DEFAULT_USER_SETTINGS };
+          patch.createdAt = now;
+          await fsSet(env, `users/${uid}`, patch, false);
+        } else {
+          await fsSet(env, `users/${uid}`, patch, true);
+        }
+
+        const customToken = await createFirebaseCustomToken(uid, { email, isAdmin }, env);
+        return authBridgeHtml(
+          `naqel://auth?token=${encodeURIComponent(customToken)}`,
+          'تم تسجيل الدخول وربط درايف بنجاح',
+          'جاري العودة تلقائياً إلى تطبيق ناقل...'
+        );
       }
 
       if (request.method === 'POST' && path === '/telegram') {

@@ -65,27 +65,27 @@ jobs:
       - name: Prepare APK asset
         run: |
           mkdir -p release-assets
-          cp android/app/build/outputs/apk/release/app-release.apk release-assets/Naqel-v1.2.0-release.apk
+          cp android/app/build/outputs/apk/release/app-release.apk release-assets/Naqel-v1.2.1-release.apk
           ls -lh release-assets/
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Naqel-APK
-          path: release-assets/Naqel-v1.2.0-release.apk
+          path: release-assets/Naqel-v1.2.1-release.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.0-b${{ github.run_number }}
-          name: ناقل (Naqel) v1.2.0 Release #${{ github.run_number }}
+          tag_name: v1.2.1-b${{ github.run_number }}
+          name: ناقل (Naqel) v1.2.1 Release #${{ github.run_number }}
           body: |
-            إصدار **ناقل v1.2.0** المضغوط بـ R8 مع:
+            إصدار **ناقل v1.2.1** المضغوط بـ R8 مع:
             - أيقونة تطبيق احترافية مخصصة.
             - تهيئة تلقائية لخدمات Firebase ومعرف جوجل OAuth.
             - إعداد رابط الخدمة السحابية وفحص الاتصال مباشرة من داخل قسم الإعدادات.
             - طلب إذن الإشعارات تلقائياً على أندرويد 13 فأحدث.
-          files: release-assets/Naqel-v1.2.0-release.apk
+          files: release-assets/Naqel-v1.2.1-release.apk
           make_latest: "true"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
