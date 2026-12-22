@@ -8,6 +8,21 @@ let resolvedProjectId = '';
 let resolvedDatabaseId = (process.env.FIRESTORE_DATABASE_ID || '').trim();
 let cachedDb: FirebaseFirestore.Firestore | null = null;
 
+const configuredDbs = new WeakSet<FirebaseFirestore.Firestore>();
+
+function configureDb(db: FirebaseFirestore.Firestore): FirebaseFirestore.Firestore {
+  if (!configuredDbs.has(db)) {
+    try {
+      db.settings({ ignoreUndefinedProperties: true });
+    } catch {
+      // Already initialized
+    }
+    configuredDbs.add(db);
+  }
+  return db;
+}
+
+
 export function initFirebaseAdmin(): void {
   if (initialized) return;
   if (admin.apps.length > 0) {
@@ -32,7 +47,7 @@ export function initFirebaseAdmin(): void {
 export async function resolveFirestoreDatabase(): Promise<string> {
   initFirebaseAdmin();
   if (resolvedDatabaseId) {
-    cachedDb = getFirestore(admin.app(), resolvedDatabaseId);
+    cachedDb = configureDb(getFirestore(admin.app(), resolvedDatabaseId));
     return resolvedDatabaseId;
   }
 
@@ -59,7 +74,7 @@ export async function resolveFirestoreDatabase(): Promise<string> {
             .filter(Boolean);
           if (ids.length > 0) {
             resolvedDatabaseId = ids.includes('(default)') ? '(default)' : ids[0];
-            cachedDb = getFirestore(admin.app(), resolvedDatabaseId);
+            cachedDb = configureDb(getFirestore(admin.app(), resolvedDatabaseId));
             console.log(`[Firestore] Auto-selected database: ${resolvedDatabaseId}`);
             return resolvedDatabaseId;
           }
@@ -71,16 +86,16 @@ export async function resolveFirestoreDatabase(): Promise<string> {
   }
 
   resolvedDatabaseId = '(default)';
-  cachedDb = getFirestore(admin.app());
+  cachedDb = configureDb(getFirestore(admin.app()));
   return resolvedDatabaseId;
 }
 
 export function getDb(): FirebaseFirestore.Firestore {
   initFirebaseAdmin();
   if (cachedDb) return cachedDb;
-  cachedDb = resolvedDatabaseId
+  cachedDb = configureDb(resolvedDatabaseId
     ? getFirestore(admin.app(), resolvedDatabaseId)
-    : getFirestore(admin.app());
+    : getFirestore(admin.app()));
   return cachedDb;
 }
 

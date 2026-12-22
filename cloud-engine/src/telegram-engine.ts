@@ -397,10 +397,23 @@ export async function* streamTelegramFileViaMtproto(
     throw new Error('MISSING_TELEGRAM_REFERENCE');
   }
 
-  const messages = await mtprotoClient.getMessages(job.telegramChatId, {
-    ids: [job.telegramMessageId],
-  });
-  const message = messages?.[0];
+  let message: any = null;
+  try {
+    const rawRes: any = await mtprotoClient.invoke(
+      new Api.messages.GetMessages({
+        id: [new Api.InputMessageID({ id: job.telegramMessageId })],
+      })
+    );
+    message = rawRes?.messages?.[0] || null;
+  } catch {
+    // Fall back to peer-scoped lookup below
+  }
+  if (!message || !message.media) {
+    const messages = await mtprotoClient.getMessages(job.telegramChatId, {
+      ids: [job.telegramMessageId],
+    });
+    message = messages?.[0] || null;
+  }
   if (!message || !message.media) {
     throw new Error('TELEGRAM_MEDIA_NOT_FOUND');
   }

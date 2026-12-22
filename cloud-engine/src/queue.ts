@@ -318,7 +318,6 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
       }
 
       const useBotApiFallback =
-        !isMtprotoReady() &&
         Boolean(job.telegramFileId) &&
         initialOffset === 0 &&
         job.totalBytes > 0 &&
