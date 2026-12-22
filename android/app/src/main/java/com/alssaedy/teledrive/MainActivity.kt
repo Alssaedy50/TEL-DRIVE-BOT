@@ -226,7 +226,7 @@ class MainActivity : ComponentActivity() {
 
         if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val shared = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-            val match = Regex("https?://\S+").find(shared)?.value
+            val match = Regex("https?://\\S+").find(shared)?.value
             if (!match.isNullOrBlank()) {
                 viewModel.setInputUrl(match)
             }
