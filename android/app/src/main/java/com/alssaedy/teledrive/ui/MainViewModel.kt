@@ -54,7 +54,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.getOrDefault(false)
 
     private val auth: FirebaseAuth? = if (isFirebaseReady) runCatching { FirebaseAuth.getInstance() }.getOrNull() else null
-    private val firestore: FirebaseFirestore? = if (isFirebaseReady) runCatching { FirebaseFirestore.getInstance() }.getOrNull() else null
+    private val firestore: FirebaseFirestore? = if (isFirebaseReady) runCatching { FirebaseFirestore.getInstance(FirebaseApp.getInstance(), "ai-studio-543979cc-8458-41d6-9f80-b26823ad9a3e") }.getOrNull() else null
     private var jobsListener: ListenerRegistration? = null
 
     private val _state = MutableStateFlow(

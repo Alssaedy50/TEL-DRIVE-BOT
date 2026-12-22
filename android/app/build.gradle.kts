@@ -17,11 +17,11 @@ android {
         applicationId = "com.alssaedy.teledrive"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         // Can also be updated live from inside the app Settings -> Server URL
-        buildConfigField("String", "API_BASE_URL", "\"\"")
+        buildConfigField("String", "API_BASE_URL", "\"https://tel-drive-bot.alssaedy50.workers.dev\"")
         // Wired from your existing Firebase / Google Cloud OAuth project
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"660284763942-pr71lc0rrmv0o7hakbrclr7dk0uoc7en.apps.googleusercontent.com\"")
         buildConfigField("String", "FIREBASE_PROJECT_ID", "\"gen-lang-client-0262467357\"")

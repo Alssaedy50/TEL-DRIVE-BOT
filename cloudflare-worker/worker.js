@@ -1,84 +1,822 @@
 /**
- * Instant Trigger Bridge (Cloudflare Workers - 100% Free, 0ms Sleep, No Credit Card)
- * Triggers GitHub Actions cloud-worker.yml immediately when invoked by:
- *   - Telegram Webhook: POST /telegram
- *   - Naqel Android App: POST /trigger
- *   - Health Check:      GET /health
+ * Naqel Full Serverless Backend & GitHub Actions Bridge (Cloudflare Workers)
+ * - 100% Free ($0/month), 0ms cold start, zero external dependencies
+ * - Serves all Naqel Android App REST endpoints directly via Firestore REST API + Google Drive API
+ * - Dispatches GitHub Actions (cloud-worker.yml) instantly for heavy >1 GB Telegram & yt-dlp transfers
  *
- * Required Cloudflare Worker Variables / Secrets:
- *   GITHUB_TOKEN  - GitHub Fine-grained PAT with Actions (Read and write) on Alssaedy50/TEL-DRIVE-BOT
- *   GITHUB_REPO   - Alssaedy50/TEL-DRIVE-BOT (optional, defaults to Alssaedy50/TEL-DRIVE-BOT)
- *   TRIGGER_KEY   - Optional secret for POST /trigger (X-Trigger-Key header)
+ * Required Cloudflare Worker Secrets / Variables:
+ *   GITHUB_TOKEN                  - GitHub Fine-grained PAT (Actions: Read and write)
+ *   GITHUB_REPO                   - Alssaedy50/TEL-DRIVE-BOT
+ *   FIREBASE_SERVICE_ACCOUNT_JSON - Full Firebase Admin Service Account JSON
+ *   GOOGLE_CLIENT_SECRET          - Google OAuth 2.0 Web Client Secret
+ *   ADMIN_EMAIL                   - Admin Google email address
+ *   TOKEN_ENCRYPTION_KEY          - Optional (must match GitHub Secret if set)
  */
+
+const FIREBASE_PROJECT_ID = 'gen-lang-client-0262467357';
+const FIRESTORE_DB_ID = 'ai-studio-543979cc-8458-41d6-9f80-b26823ad9a3e';
+const FIREBASE_WEB_API_KEY = 'AIzaSyBw9mdRnIhEyzNBz3GXuCeu2wxqx628Les';
+const DEFAULT_GOOGLE_CLIENT_ID =
+  '660284763942-pr71lc0rrmv0o7hakbrclr7dk0uoc7en.apps.googleusercontent.com';
+const DEFAULT_BOT_USERNAME = 'UMED_TD_bot';
+const MAX_ALLOWED_MEMBERS = 50;
+
+const DEFAULT_USER_SETTINGS = {
+  defaultFolderId: null,
+  defaultFolderName: 'ملفات تليجرام',
+  defaultDestination: 'drive',
+  defaultQuality: '720',
+  autoCategorize: true,
+  skipDuplicates: true,
+};
+
+let cachedSaToken = null;
+let cachedSaTokenExp = 0;
+
+function jsonResp(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Trigger-Key',
+    },
+  });
+}
+
+function b64urlEncode(bytes) {
+  let bin = '';
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64urlDecode(str) {
+  const norm = str.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = norm.length % 4 === 0 ? '' : '='.repeat(4 - (norm.length % 4));
+  const bin = atob(norm + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+// Byte-for-byte compatible with cloud-engine/src/crypto.ts (AES-256-GCM: [iv(12)|tag(16)|cipher])
+async function getAesCryptoKey(env) {
+  const secret = (env.TOKEN_ENCRYPTION_KEY || '').trim() || 'dev-only-insecure-fallback-change-me';
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));
+  return crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function encryptSecret(plainText, env) {
+  const key = await getAesCryptoKey(env);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, tagLength: 128 },
+    key,
+    new TextEncoder().encode(plainText)
+  );
+  const encBytes = new Uint8Array(encBuf);
+  const cipher = encBytes.subarray(0, encBytes.length - 16);
+  const tag = encBytes.subarray(encBytes.length - 16);
+  const packed = new Uint8Array(12 + 16 + cipher.length);
+  packed.set(iv, 0);
+  packed.set(tag, 12);
+  packed.set(cipher, 28);
+  return b64urlEncode(packed);
+}
+
+async function decryptSecret(payload, env) {
+  const raw = b64urlDecode(payload);
+  if (raw.length < 28) throw new Error('INVALID_CIPHERTEXT');
+  const iv = raw.subarray(0, 12);
+  const tag = raw.subarray(12, 28);
+  const data = raw.subarray(28);
+  const combined = new Uint8Array(data.length + 16);
+  combined.set(data, 0);
+  combined.set(tag, data.length);
+  const key = await getAesCryptoKey(env);
+  const dec = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, combined);
+  return new TextDecoder().decode(dec);
+}
+
+function randomHex(byteLen = 12) {
+  const arr = crypto.getRandomValues(new Uint8Array(byteLen));
+  return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Service Account JWT -> Google OAuth2 Access Token for Firestore REST API
+function pemToArrayBuffer(pem) {
+  const clean = pem
+    .replace(/-----BEGIN PRIVATE KEY-----/g, '')
+    .replace(/-----END PRIVATE KEY-----/g, '')
+    .replace(/\s+/g, '');
+  const bin = atob(clean);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.buffer;
+}
+
+async function getServiceAccountToken(env) {
+  const now = Math.floor(Date.now() / 1000);
+  if (cachedSaToken && cachedSaTokenExp - 120 > now) return cachedSaToken;
+  if (!env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON غير مضبوط في إعدادات Cloudflare.');
+  }
+  const sa = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);
+  const header = b64urlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
+  const claim = b64urlEncode(
+    new TextEncoder().encode(
+      JSON.stringify({
+        iss: sa.client_email,
+        scope: 'https://www.googleapis.com/auth/datastore',
+        aud: 'https://oauth2.googleapis.com/token',
+        iat: now,
+        exp: now + 3600,
+      })
+    )
+  );
+  const signingInput = `${header}.${claim}`;
+  const key = await crypto.subtle.importKey(
+    'pkcs8',
+    pemToArrayBuffer(sa.private_key),
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    key,
+    new TextEncoder().encode(signingInput)
+  );
+  const jwt = `${signingInput}.${b64urlEncode(new Uint8Array(sig))}`;
+
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: jwt,
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.access_token) {
+    throw new Error('تعذّر مصادقة قاعدة البيانات.');
+  }
+  cachedSaToken = data.access_token;
+  cachedSaTokenExp = now + Number(data.expires_in || 3600);
+  return cachedSaToken;
+}
+
+// Firestore REST value converters
+function toFsVal(v) {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (typeof v === 'boolean') return { booleanValue: v };
+  if (typeof v === 'number') {
+    return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  }
+  if (typeof v === 'string') return { stringValue: v };
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(toFsVal) } };
+  if (typeof v === 'object') {
+    const fields = {};
+    for (const [k, val] of Object.entries(v)) {
+      if (val !== undefined) fields[k] = toFsVal(val);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(v) };
+}
+
+function fromFsVal(val) {
+  if (!val || 'nullValue' in val) return null;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('stringValue' in val) return String(val.stringValue);
+  if ('arrayValue' in val) return (val.arrayValue.values || []).map(fromFsVal);
+  if ('mapValue' in val) {
+    const out = {};
+    for (const [k, v] of Object.entries(val.mapValue.fields || {})) {
+      out[k] = fromFsVal(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+function fsBaseUrl(env) {
+  const dbId = (env.FIRESTORE_DATABASE_ID || FIRESTORE_DB_ID).trim();
+  return `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${encodeURIComponent(dbId)}/documents`;
+}
+
+async function fsGet(env, docPath) {
+  const token = await getServiceAccountToken(env);
+  const res = await fetch(`${fsBaseUrl(env)}/${docPath}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('تعذّر قراءة البيانات.');
+  const doc = await res.json();
+  return fromFsVal({ mapValue: { fields: doc.fields || {} } });
+}
+
+async function fsSet(env, docPath, obj, merge = true) {
+  const token = await getServiceAccountToken(env);
+  const fields = {};
+  const maskParams = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      fields[k] = toFsVal(v);
+      if (merge) maskParams.push(`updateMask.fieldPaths=${encodeURIComponent(k)}`);
+    }
+  }
+  const qs = merge && maskParams.length ? `?${maskParams.join('&')}` : '';
+  const res = await fetch(`${fsBaseUrl(env)}/${docPath}${qs}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fields }),
+  });
+  if (!res.ok) throw new Error('تعذّر حفظ البيانات.');
+  return obj;
+}
+
+async function fsDelete(env, docPath) {
+  const token = await getServiceAccountToken(env);
+  await fetch(`${fsBaseUrl(env)}/${docPath}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+async function fsList(env, collectionName, pageSize = 100) {
+  const token = await getServiceAccountToken(env);
+  const res = await fetch(`${fsBaseUrl(env)}/${collectionName}?pageSize=${pageSize}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (res.status === 404) return [];
+  if (!res.ok) return [];
+  const data = await res.json();
+  return (data.documents || []).map((doc) => ({
+    _id: String(doc.name || '').split('/').pop() || '',
+    ...fromFsVal({ mapValue: { fields: doc.fields || {} } }),
+  }));
+}
+
+// Verify Firebase ID Token via Identity Toolkit REST API
+async function verifyFirebaseUser(request, env) {
+  const auth = request.headers.get('Authorization') || '';
+  if (!auth.startsWith('Bearer ')) {
+    return { error: jsonResp({ errorAr: 'يرجى تسجيل الدخول أولاً.' }, 401) };
+  }
+  const idToken = auth.slice(7).trim();
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${FIREBASE_WEB_API_KEY}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  const fbUser = data.users && data.users[0];
+  if (!res.ok || !fbUser || !fbUser.localId || !fbUser.email) {
+    return { error: jsonResp({ errorAr: 'انتهت جلسة الدخول، يرجى إعادة تسجيل الدخول.' }, 401) };
+  }
+
+  const email = String(fbUser.email).trim().toLowerCase();
+  const adminEmail = (env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const isAdmin = Boolean(adminEmail && email === adminEmail);
+
+  if (!isAdmin) {
+    const memberDoc = await fsGet(env, `allowed_members/${encodeURIComponent(email)}`);
+    if (!memberDoc) {
+      return {
+        error: jsonResp(
+          { errorAr: 'هذا الحساب غير مضاف في قائمة الأصدقاء المصرح لهم.' },
+          403
+        ),
+      };
+    }
+  }
+
+  const uid = String(fbUser.localId);
+  const displayName = String(fbUser.displayName || email.split('@')[0]);
+  let account = await fsGet(env, `users/${uid}`);
+  const now = Date.now();
+  if (!account) {
+    account = {
+      uid,
+      email,
+      displayName,
+      isAdmin,
+      driveLinked: false,
+      driveRefreshTokenEnc: null,
+      driveAccessTokenEnc: null,
+      driveAccessTokenExpiresAt: null,
+      telegramChatId: null,
+      telegramUsername: null,
+      fcmToken: null,
+      settings: { ...DEFAULT_USER_SETTINGS },
+      createdAt: now,
+      updatedAt: now,
+    };
+    await fsSet(env, `users/${uid}`, account, false);
+  } else if (account.isAdmin !== isAdmin) {
+    account.isAdmin = isAdmin;
+    await fsSet(env, `users/${uid}`, { isAdmin, updatedAt: now }, true);
+  }
+
+  account.settings = { ...DEFAULT_USER_SETTINGS, ...(account.settings || {}) };
+  return { user: account };
+}
+
+async function getValidDriveAccessToken(user, env) {
+  if (!user.driveLinked || !user.driveRefreshTokenEnc) {
+    throw new Error('يرجى ربط حساب درايف من الإعدادات أولاً.');
+  }
+  const now = Date.now();
+  if (
+    user.driveAccessTokenEnc &&
+    user.driveAccessTokenExpiresAt &&
+    user.driveAccessTokenExpiresAt - 120000 > now
+  ) {
+    try {
+      return await decryptSecret(user.driveAccessTokenEnc, env);
+    } catch {
+      // Refresh below
+    }
+  }
+
+  const refreshToken = await decryptSecret(user.driveRefreshTokenEnc, env);
+  const clientId = (env.GOOGLE_CLIENT_ID || DEFAULT_GOOGLE_CLIENT_ID).trim();
+  const clientSecret = (env.GOOGLE_CLIENT_SECRET || '').trim();
+  if (!clientSecret) {
+    throw new Error('إعداد GOOGLE_CLIENT_SECRET غير مكتمل في Cloudflare.');
+  }
+
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: refreshToken,
+      grant_type: 'refresh_token',
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.access_token) {
+    throw new Error('انتهت صلاحية ربط درايف، يرجى إعادة ربطه من الإعدادات.');
+  }
+
+  const expiresAt = now + Number(data.expires_in || 3600) * 1000;
+  await fsSet(
+    env,
+    `users/${user.uid}`,
+    {
+      driveAccessTokenEnc: await encryptSecret(data.access_token, env),
+      driveAccessTokenExpiresAt: expiresAt,
+      updatedAt: now,
+    },
+    true
+  );
+  return data.access_token;
+}
 
 async function dispatchCloudWorker(env, inputs) {
   const repo = env.GITHUB_REPO || 'Alssaedy50/TEL-DRIVE-BOT';
-  return fetch(
-    `https://api.github.com/repos/${repo}/actions/workflows/cloud-worker.yml/dispatches`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${env.GITHUB_TOKEN}`,
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'naqel-cloudflare-bridge',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        ref: 'main',
-        inputs,
-      }),
-    }
-  );
+  const apiUrl =
+    'https://' +
+    'api.github.com/repos/' +
+    repo +
+    '/actions/workflows/cloud-worker.yml/dispatches';
+  return fetch(apiUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + env.GITHUB_TOKEN,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'naqel-cloudflare-bridge',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ ref: 'main', inputs }),
+  });
+}
+
+function detectPlatformAr(urlStr) {
+  const low = urlStr.toLowerCase();
+  if (low.includes('youtube.com') || low.includes('youtu.be')) return 'يوتيوب';
+  if (low.includes('tiktok.com')) return 'تيك توك';
+  if (low.includes('instagram.com')) return 'إنستغرام';
+  if (low.includes('facebook.com') || low.includes('fb.watch')) return 'فيسبوك';
+  if (low.includes('x.com') || low.includes('twitter.com')) return 'إكس';
+  return 'رابط وسائط';
 }
 
 export default {
   async fetch(request, env, ctx) {
+    if (request.method === 'OPTIONS') return jsonResp({ ok: true });
+
     const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, '') || '/';
 
-    if (request.method === 'GET' && url.pathname === '/health') {
-      return Response.json({ ok: true, mode: 'github-actions-bridge' });
-    }
-
-    // 1. Instant Telegram Webhook receiver
-    if (request.method === 'POST' && url.pathname === '/telegram') {
-      const rawBody = await request.text();
-      if (!rawBody || rawBody.length > 60000) {
-        return Response.json({ ok: true, skipped: true });
+    try {
+      // Public endpoints
+      if (request.method === 'GET' && path === '/health') {
+        return jsonResp({
+          ok: true,
+          mode: 'github-actions-bridge',
+          botUsername: (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim(),
+        });
       }
 
-      ctx.waitUntil(
-        dispatchCloudWorker(env, {
-          telegram_update: rawBody,
+      if (request.method === 'POST' && path === '/telegram') {
+        const rawBody = await request.text();
+        if (!rawBody || rawBody.length > 60000) {
+          return jsonResp({ ok: true, skipped: true });
+        }
+        ctx.waitUntil(
+          dispatchCloudWorker(env, { telegram_update: rawBody, max_minutes: '180' })
+        );
+        return jsonResp({ ok: true });
+      }
+
+      if (request.method === 'POST' && path === '/trigger') {
+        if (env.TRIGGER_KEY && request.headers.get('X-Trigger-Key') !== env.TRIGGER_KEY) {
+          return jsonResp({ ok: false, errorAr: 'غير مصرح.' }, 401);
+        }
+        const body = await request.json().catch(() => ({}));
+        const ghRes = await dispatchCloudWorker(env, {
+          job_id: typeof body.jobId === 'string' ? body.jobId : '',
           max_minutes: '180',
-        })
-      );
+        });
+        return ghRes.ok
+          ? jsonResp({ ok: true, dispatched: true })
+          : jsonResp({ ok: false, status: ghRes.status }, 502);
+      }
 
-      // Respond 200 OK to Telegram immediately so Telegram never retries
-      return Response.json({ ok: true });
-    }
+      // Authenticated Naqel Android App API endpoints
+      if (path.startsWith('/api/')) {
+        const authResult = await verifyFirebaseUser(request, env);
+        if (authResult.error) return authResult.error;
+        const user = authResult.user;
+        const botUsername = (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim();
 
-    // 2. Instant trigger from Android app or manual call
-    if (request.method === 'POST' && url.pathname === '/trigger') {
-      if (env.TRIGGER_KEY) {
-        const key = request.headers.get('X-Trigger-Key') || '';
-        if (key !== env.TRIGGER_KEY) {
-          return Response.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
+        // GET /api/account/me
+        if (request.method === 'GET' && path === '/api/account/me') {
+          return jsonResp({
+            uid: user.uid,
+            email: user.email,
+            displayName: user.displayName,
+            isAdmin: Boolean(user.isAdmin),
+            driveLinked: Boolean(user.driveLinked),
+            telegramLinked: Boolean(user.telegramChatId),
+            telegramUsername: user.telegramUsername || null,
+            botUsername,
+            settings: user.settings,
+          });
+        }
+
+        // POST /api/account/link-drive
+        if (request.method === 'POST' && path === '/api/account/link-drive') {
+          const body = await request.json().catch(() => ({}));
+          const code = String(body.serverAuthCode || '').trim();
+          if (!code) return jsonResp({ errorAr: 'رمز تفويض درايف مفقود.' }, 400);
+
+          const clientId = (env.GOOGLE_CLIENT_ID || DEFAULT_GOOGLE_CLIENT_ID).trim();
+          const clientSecret = (env.GOOGLE_CLIENT_SECRET || '').trim();
+          if (!clientSecret) {
+            return jsonResp({ errorAr: 'إعداد GOOGLE_CLIENT_SECRET غير مكتمل.' }, 500);
+          }
+
+          const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              code,
+              client_id: clientId,
+              client_secret: clientSecret,
+              redirect_uri: '',
+              grant_type: 'authorization_code',
+            }),
+          });
+          const tokenData = await tokenRes.json().catch(() => ({}));
+          if (!tokenRes.ok || !tokenData.access_token) {
+            return jsonResp({ errorAr: 'تعذّر إتمام ربط درايف، حاول مرة أخرى.' }, 400);
+          }
+
+          const now = Date.now();
+          const patch = {
+            driveLinked: true,
+            driveAccessTokenEnc: await encryptSecret(tokenData.access_token, env),
+            driveAccessTokenExpiresAt: now + Number(tokenData.expires_in || 3600) * 1000,
+            updatedAt: now,
+          };
+          if (tokenData.refresh_token) {
+            patch.driveRefreshTokenEnc = await encryptSecret(tokenData.refresh_token, env);
+          }
+          await fsSet(env, `users/${user.uid}`, patch, true);
+          return jsonResp({ ok: true, driveLinked: true });
+        }
+
+        // POST /api/account/unlink-drive
+        if (request.method === 'POST' && path === '/api/account/unlink-drive') {
+          await fsSet(
+            env,
+            `users/${user.uid}`,
+            {
+              driveLinked: false,
+              driveRefreshTokenEnc: null,
+              driveAccessTokenEnc: null,
+              driveAccessTokenExpiresAt: null,
+              updatedAt: Date.now(),
+            },
+            true
+          );
+          return jsonResp({ ok: true });
+        }
+
+        // POST /api/account/link-telegram
+        if (request.method === 'POST' && path === '/api/account/link-telegram') {
+          const token = `link_${randomHex(14)}`;
+          await fsSet(
+            env,
+            `telegram_link_tokens/${token}`,
+            {
+              uid: user.uid,
+              expiresAt: Date.now() + 15 * 60 * 1000,
+            },
+            false
+          );
+          return jsonResp({
+            ok: true,
+            deepLinkUrl: `https://t.me/${botUsername}?start=${token}`,
+          });
+        }
+
+        // POST /api/account/fcm-token
+        if (request.method === 'POST' && path === '/api/account/fcm-token') {
+          const body = await request.json().catch(() => ({}));
+          const fcmToken = String(body.fcmToken || '').trim();
+          if (fcmToken) {
+            await fsSet(env, `users/${user.uid}`, { fcmToken, updatedAt: Date.now() }, true);
+          }
+          return jsonResp({ ok: true });
+        }
+
+        // PUT /api/settings
+        if (request.method === 'PUT' && path === '/api/settings') {
+          const body = await request.json().catch(() => ({}));
+          const nextSettings = {
+            defaultFolderId: body.defaultFolderId ? String(body.defaultFolderId) : null,
+            defaultFolderName:
+              String(body.defaultFolderName || '').trim() || 'ملفات تليجرام',
+            defaultDestination: body.defaultDestination === 'telegram' ? 'telegram' : 'drive',
+            defaultQuality: ['best', '1080', '720', '480', '360', 'audio'].includes(
+              body.defaultQuality
+            )
+              ? body.defaultQuality
+              : '720',
+            autoCategorize: body.autoCategorize !== false,
+            skipDuplicates: body.skipDuplicates !== false,
+          };
+          await fsSet(
+            env,
+            `users/${user.uid}`,
+            { settings: nextSettings, updatedAt: Date.now() },
+            true
+          );
+          return jsonResp({ ok: true, settings: nextSettings });
+        }
+
+        // GET /api/drive/folders
+        if (request.method === 'GET' && path === '/api/drive/folders') {
+          const accessToken = await getValidDriveAccessToken(user, env);
+          const q = encodeURIComponent(
+            "mimeType='application/vnd.google-apps.folder' and trashed=false"
+          );
+          const res = await fetch(
+            `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&orderBy=modifiedTime%20desc&pageSize=50`,
+            { headers: { Authorization: `Bearer ${accessToken}` } }
+          );
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) return jsonResp({ errorAr: 'تعذّر قراءة مجلدات درايف.' }, 502);
+          return jsonResp({ folders: data.files || [] });
+        }
+
+        // POST /api/drive/folders
+        if (request.method === 'POST' && path === '/api/drive/folders') {
+          const body = await request.json().catch(() => ({}));
+          const name = String(body.name || '').trim();
+          if (!name) return jsonResp({ errorAr: 'أدخل اسم المجلد أولاً.' }, 400);
+          const accessToken = await getValidDriveAccessToken(user, env);
+          const res = await fetch(
+            'https://www.googleapis.com/drive/v3/files?fields=id,name',
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                name,
+                mimeType: 'application/vnd.google-apps.folder',
+              }),
+            }
+          );
+          const folder = await res.json().catch(() => ({}));
+          if (!res.ok || !folder.id) {
+            return jsonResp({ errorAr: 'تعذّر إنشاء المجلد في درايف.' }, 502);
+          }
+          return jsonResp({ folder: { id: folder.id, name: folder.name } });
+        }
+
+        // POST /api/media/inspect
+        if (request.method === 'POST' && path === '/api/media/inspect') {
+          const body = await request.json().catch(() => ({}));
+          const mediaUrl = String(body.url || '').trim();
+          if (!mediaUrl.startsWith('http://') && !mediaUrl.startsWith('https://')) {
+            return jsonResp({ errorAr: 'يرجى إدخال رابط صحيح.' }, 400);
+          }
+          const platformAr = detectPlatformAr(mediaUrl);
+          let title = `فيديو من ${platformAr}`;
+          try {
+            if (platformAr === 'يوتيوب') {
+              const r = await fetch(
+                `https://www.youtube.com/oembed?url=${encodeURIComponent(mediaUrl)}&format=json`
+              );
+              if (r.ok) {
+                const j = await r.json();
+                if (j.title) title = String(j.title);
+              }
+            }
+          } catch {
+            // Fallback title is fine
+          }
+          return jsonResp({
+            title,
+            platformAr,
+            durationSec: 0,
+            formats: [
+              { id: 'best', labelAr: 'أفضل جودة متاحة', quality: 'best', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
+              { id: '1080', labelAr: 'فيديو 1080p', quality: '1080', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
+              { id: '720', labelAr: 'فيديو 720p (موصى به)', quality: '720', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
+              { id: '480', labelAr: 'فيديو 480p (توفير)', quality: '480', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
+              { id: 'audio', labelAr: 'صوت فقط (MP3)', quality: 'audio', ext: 'mp3', estimatedBytes: 0, isAudioOnly: true },
+            ],
+          });
+        }
+
+        // POST /api/jobs/start
+        if (request.method === 'POST' && path === '/api/jobs/start') {
+          const body = await request.json().catch(() => ({}));
+          const mediaUrl = String(body.url || '').trim();
+          if (!mediaUrl) return jsonResp({ errorAr: 'الرابط غير صالح.' }, 400);
+
+          const destination = body.destination === 'telegram' ? 'telegram' : 'drive';
+          if (destination === 'drive' && !user.driveLinked) {
+            return jsonResp({ errorAr: 'يرجى ربط حساب درايف من الإعدادات أولاً.' }, 400);
+          }
+          if (destination === 'telegram' && !user.telegramChatId) {
+            return jsonResp({ errorAr: 'يرجى ربط حساب تليجرام من الإعدادات أولاً.' }, 400);
+          }
+
+          const now = Date.now();
+          const jobId = `job_${now}_${randomHex(4)}`;
+          const quality = ['best', '1080', '720', '480', '360', 'audio'].includes(body.quality)
+            ? body.quality
+            : user.settings.defaultQuality;
+          const isAudio = quality === 'audio';
+          const rawTitle = String(body.title || 'ملف وسائط').trim().replace(/[\\/:*?"<>|]/g, '_');
+          const fileName = rawTitle.endsWith(isAudio ? '.mp3' : '.mp4')
+            ? rawTitle
+            : `${rawTitle}.${isAudio ? 'mp3' : 'mp4'}`;
+
+          const job = {
+            id: jobId,
+            uid: user.uid,
+            source: 'media_url',
+            destination,
+            lane: 'light',
+            status: 'queued',
+            fileName,
+            mimeType: isAudio ? 'audio/mpeg' : 'video/mp4',
+            totalBytes: Number(body.estimatedBytes || 0),
+            bytesTransferred: 0,
+            speedBps: 0,
+            queuePosition: 1,
+            telegramChatId: user.telegramChatId || null,
+            mediaUrl,
+            quality,
+            driveFolderId: body.folderId || user.settings.defaultFolderId || null,
+            driveFolderName: body.folderName || user.settings.defaultFolderName || 'درايف',
+            errorMessageAr: null,
+            createdAt: now,
+            updatedAt: now,
+          };
+
+          await fsSet(env, `jobs/${jobId}`, job, false);
+          ctx.waitUntil(
+            dispatchCloudWorker(env, { job_id: jobId, max_minutes: '180' })
+          );
+          return jsonResp({ ok: true, job });
+        }
+
+        // POST /api/jobs/:jobId/action
+        const actionMatch = path.match(/^\/api\/jobs\/([^/]+)\/action$/);
+        if (request.method === 'POST' && actionMatch) {
+          const jobId = decodeURIComponent(actionMatch[1]);
+          const body = await request.json().catch(() => ({}));
+          const action = String(body.action || '').trim();
+          const job = await fsGet(env, `jobs/${jobId}`);
+          if (!job || job.uid !== user.uid) {
+            return jsonResp({ errorAr: 'المهمة غير موجودة.' }, 404);
+          }
+
+          if (action === 'pause') {
+            await fsSet(env, `jobs/${jobId}`, { status: 'paused', updatedAt: Date.now() }, true);
+          } else if (action === 'cancel') {
+            await fsSet(env, `jobs/${jobId}`, { status: 'cancelled', updatedAt: Date.now() }, true);
+          } else if (action === 'resume') {
+            await fsSet(
+              env,
+              `jobs/${jobId}`,
+              { status: 'queued', errorMessageAr: null, updatedAt: Date.now() },
+              true
+            );
+            ctx.waitUntil(
+              dispatchCloudWorker(env, { job_id: jobId, max_minutes: '180' })
+            );
+          }
+          return jsonResp({ ok: true });
+        }
+
+        // DELETE /api/jobs/:jobId
+        const deleteJobMatch = path.match(/^\/api\/jobs\/([^/]+)$/);
+        if (request.method === 'DELETE' && deleteJobMatch) {
+          const jobId = decodeURIComponent(deleteJobMatch[1]);
+          const job = await fsGet(env, `jobs/${jobId}`);
+          if (job && job.uid === user.uid) {
+            await fsDelete(env, `jobs/${jobId}`);
+          }
+          return jsonResp({ ok: true });
+        }
+
+        // Admin endpoints (50-friend allowlist)
+        if (path.startsWith('/api/admin/members')) {
+          if (!user.isAdmin) {
+            return jsonResp({ errorAr: 'هذه الميزة متاحة للمدير فقط.' }, 403);
+          }
+
+          if (request.method === 'GET' && path === '/api/admin/members') {
+            const docs = await fsList(env, 'allowed_members', 100);
+            const members = docs
+              .map((d) => ({
+                email: String(d.email || d._id || ''),
+                note: String(d.note || ''),
+                addedAt: Number(d.addedAt || 0),
+              }))
+              .sort((a, b) => b.addedAt - a.addedAt);
+            return jsonResp({ members, maxMembers: MAX_ALLOWED_MEMBERS });
+          }
+
+          if (request.method === 'POST' && path === '/api/admin/members') {
+            const body = await request.json().catch(() => ({}));
+            const email = String(body.email || '').trim().toLowerCase();
+            const note = String(body.note || '').trim();
+            if (!email || !email.includes('@')) {
+              return jsonResp({ errorAr: 'أدخل بريداً إلكترونياً صحيحاً.' }, 400);
+            }
+            const current = await fsList(env, 'allowed_members', 100);
+            if (current.length >= MAX_ALLOWED_MEMBERS) {
+              return jsonResp({ errorAr: 'وصلت إلى الحد الأقصى (50 صديقاً).' }, 400);
+            }
+            await fsSet(
+              env,
+              `allowed_members/${encodeURIComponent(email)}`,
+              { email, note, addedAt: Date.now() },
+              false
+            );
+            return jsonResp({ ok: true });
+          }
+
+          const delMemberMatch = path.match(/^\/api\/admin\/members\/(.+)$/);
+          if (request.method === 'DELETE' && delMemberMatch) {
+            const email = decodeURIComponent(delMemberMatch[1]).trim().toLowerCase();
+            await fsDelete(env, `allowed_members/${encodeURIComponent(email)}`);
+            return jsonResp({ ok: true });
+          }
         }
       }
 
-      const body = await request.json().catch(() => ({}));
-      const jobId = typeof body.jobId === 'string' ? body.jobId : '';
-      const ghRes = await dispatchCloudWorker(env, {
-        job_id: jobId,
-        max_minutes: '180',
-      });
-
-      if (!ghRes.ok) {
-        return Response.json({ ok: false, status: ghRes.status }, { status: 502 });
-      }
-      return Response.json({ ok: true, dispatched: true });
+      return jsonResp({ ok: false, errorAr: 'المسار غير موجود.' }, 404);
+    } catch (err) {
+      return jsonResp(
+        { errorAr: (err && err.message) || 'حدث خطأ غير متوقع في الخدمة السحابية.' },
+        500
+      );
     }
-
-    return Response.json({ ok: false, error: 'Not Found' }, { status: 404 });
   },
 };
