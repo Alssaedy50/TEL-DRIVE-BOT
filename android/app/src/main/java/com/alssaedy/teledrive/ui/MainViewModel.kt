@@ -25,6 +25,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
@@ -56,12 +59,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val auth: FirebaseAuth? = if (isFirebaseReady) runCatching { FirebaseAuth.getInstance() }.getOrNull() else null
     private val firestore: FirebaseFirestore? = if (isFirebaseReady) runCatching { FirebaseFirestore.getInstance(FirebaseApp.getInstance(), "ai-studio-543979cc-8458-41d6-9f80-b26823ad9a3e") }.getOrNull() else null
     private var jobsListener: ListenerRegistration? = null
+    private var jobsPollingJob: Job? = null
+    private val autoDownloadedPhoneJobs = mutableSetOf<String>()
 
     private val _state = MutableStateFlow(
         MainUiState(
             isFirebaseConfigured = isFirebaseReady,
             isSignedIn = auth?.currentUser != null,
-            serverUrl = api.getServerUrl()
+            serverUrl = api.getServerUrl(),
+            profile = if (auth?.currentUser != null) api.getCachedProfile() ?: AccountProfile() else AccountProfile()
         )
     )
     val state: StateFlow<MainUiState> = _state.asStateFlow()
@@ -70,8 +76,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         checkServerHealth()
         if (auth?.currentUser != null) {
             refreshAccount()
-            attachJobsListener()
+            startJobsPolling()
             syncFcmToken()
+        }
+    }
+
+    fun refreshOnResume() {
+        checkServerHealth()
+        if (auth?.currentUser != null) {
+            if (!_state.value.isSignedIn) {
+                _state.update { it.copy(isSignedIn = true) }
+            }
+            refreshAccount()
+            refreshJobsOnce()
+            if (jobsPollingJob?.isActive != true) {
+                startJobsPolling()
+            }
         }
     }
 
@@ -113,13 +133,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onSignedIn() {
         _state.update { it.copy(isSignedIn = true, messageAr = null) }
         refreshAccount()
-        attachJobsListener()
+        startJobsPolling()
         syncFcmToken()
     }
 
     fun signOut() {
         jobsListener?.remove()
         jobsListener = null
+        jobsPollingJob?.cancel()
+        jobsPollingJob = null
+        api.clearCachedProfile()
         auth?.signOut()
         _state.value = MainUiState(
             isFirebaseConfigured = isFirebaseReady,
@@ -242,8 +265,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return@launch
         }
 
-        if (s.selectedDestination == "phone") {
-            enqueuePhoneDownload(url, s.inspectResult?.title ?: "ملف وسائط", s.selectedQuality)
+        val isDirectFileUrl = Regex("\\.(mp4|mp3|m4a|pdf|zip|rar|apk|jpg|jpeg|png|webp)(\\?.*)?$", RegexOption.IGNORE_CASE).containsMatchIn(url)
+        if (s.selectedDestination == "phone" && isDirectFileUrl) {
+            enqueuePhoneDownload(url, s.inspectResult?.title ?: "ملف وسائط", s.selectedQuality, null)
             _state.update { it.copy(messageAr = "بدأ الحفظ على الهاتف.", inputUrl = "", inspectResult = null) }
             return@launch
         }
@@ -266,26 +290,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isBusy = false,
                     inputUrl = "",
                     inspectResult = null,
-                    messageAr = "تمت إضافة الطلب إلى قائمة العمليات."
+                    messageAr = if (s.selectedDestination == "phone") "جاري تجهيز الملف سحابياً وسيُحفظ تلقائياً على الهاتف." else "تمت إضافة الطلب إلى قائمة العمليات."
                 )
             }
+            refreshJobsOnce()
         }.onFailure { err ->
             val msg = if (err is ApiException) err.messageAr else "تعذّر بدء العملية."
             _state.update { it.copy(isBusy = false, messageAr = msg) }
         }
     }
 
-    private fun enqueuePhoneDownload(url: String, title: String, quality: String) {
+    private fun enqueuePhoneDownload(url: String, title: String, quality: String, authToken: String?) {
         val ext = if (quality == "audio") "m4a" else "mp4"
         val mime = if (quality == "audio") "audio/mp4" else "video/mp4"
         val cleanName = title.replace(Regex("[^\\p{L}\\p{N}\\s._-]"), "").trim().ifBlank { "media" }
-        val data = Data.Builder()
+        val finalName = if (cleanName.contains('.')) cleanName else "$cleanName.$ext"
+        val builder = Data.Builder()
             .putString(LocalDownloadWorker.KEY_URL, url)
-            .putString(LocalDownloadWorker.KEY_FILE_NAME, "$cleanName.$ext")
+            .putString(LocalDownloadWorker.KEY_FILE_NAME, finalName)
             .putString(LocalDownloadWorker.KEY_MIME_TYPE, mime)
-            .build()
+        if (!authToken.isNullOrBlank()) {
+            builder.putString(LocalDownloadWorker.KEY_AUTH_TOKEN, authToken)
+        }
         val req = OneTimeWorkRequestBuilder<LocalDownloadWorker>()
-            .setInputData(data)
+            .setInputData(builder.build())
             .build()
         WorkManager.getInstance(getApplication()).enqueue(req)
     }
@@ -385,6 +413,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
     }
 
+    fun refreshJobsOnce() = viewModelScope.launch {
+        if (!isFirebaseReady || auth?.currentUser == null) return@launch
+        if (api.getServerUrl().isBlank()) return@launch
+        runCatching { api.listJobs() }
+            .onSuccess { list ->
+                _state.update { it.copy(jobs = list, serverOnline = true) }
+                // Auto-download completed phone jobs to Downloads/ناقل
+                val base = api.getServerUrl()
+                for (job in list) {
+                    if (job.destination == "phone" && job.status == "completed" && autoDownloadedPhoneJobs.add(job.id)) {
+                        val token = runCatching { api.getIdToken(false) }.getOrNull()
+                        if (!token.isNullOrBlank()) {
+                            val dlUrl = "$base/api/jobs/${job.id}/download"
+                            val q = if (job.fileName.endsWith(".mp3", true) || job.fileName.endsWith(".m4a", true)) "audio" else "720"
+                            enqueuePhoneDownload(dlUrl, job.fileName, q, token)
+                            _state.update { it.copy(messageAr = "بدأ حفظ ${job.fileName} على الهاتف.") }
+                        }
+                    }
+                }
+            }
+    }
+
+    private fun startJobsPolling() {
+        jobsPollingJob?.cancel()
+        jobsPollingJob = viewModelScope.launch {
+            while (isActive) {
+                refreshJobsOnce()
+                delay(6_000L)
+            }
+        }
+    }
+
     private fun attachJobsListener() {
         val uid = auth?.currentUser?.uid ?: return
         val db = firestore ?: return
@@ -426,5 +486,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         jobsListener?.remove()
+        jobsPollingJob?.cancel()
     }
 }

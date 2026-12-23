@@ -57,12 +57,25 @@ export async function telegramBotApi<T = any>(
   if (!CONFIG.telegramBotToken) {
     throw new Error('TELEGRAM_BOT_TOKEN_MISSING');
   }
-  const res = await fetch(`https://api.telegram.org/bot${CONFIG.telegramBotToken}/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-    signal,
-  });
+  let res: Response | null = null;
+  let lastErr: unknown = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      res = await fetch(`https://api.telegram.org/bot${CONFIG.telegramBotToken}/${method}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+        signal,
+      });
+      break;
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      lastErr = err;
+      console.warn(`[Telegram API] ${method} attempt ${attempt} failed:`, (err as Error).message);
+      if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 1500));
+    }
+  }
+  if (!res) throw lastErr || new Error('TELEGRAM_FETCH_FAILED');
   const data = (await res.json()) as any;
   if (!data.ok) {
     throw new Error(data.description || `TELEGRAM_API_${res.status}`);
@@ -443,11 +456,36 @@ export async function sendLocalFileToTelegram(
   fileName: string,
   captionAr: string
 ): Promise<void> {
+  const stat = fs.statSync(filePath);
+  if (CONFIG.telegramBotToken && stat.size <= 49 * 1024 * 1024) {
+    const lower = fileName.toLowerCase();
+    const isVideo = lower.endsWith('.mp4') || lower.endsWith('.mkv') || lower.endsWith('.mov');
+    const isAudio = lower.endsWith('.m4a') || lower.endsWith('.mp3');
+    const method = isVideo ? 'sendVideo' : isAudio ? 'sendAudio' : 'sendDocument';
+    const field = isVideo ? 'video' : isAudio ? 'audio' : 'document';
+    const mime = isVideo ? 'video/mp4' : isAudio ? 'audio/mp4' : 'application/octet-stream';
+
+    const buf = fs.readFileSync(filePath);
+    const form = new FormData();
+    form.append('chat_id', String(chatId));
+    form.append('caption', captionAr.slice(0, 1000));
+    form.append(field, new Blob([buf], { type: mime }), fileName);
+
+    const res = await fetch(`https://api.telegram.org/bot${CONFIG.telegramBotToken}/${method}`, {
+      method: 'POST',
+      body: form,
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; description?: string };
+    if (res.ok && data.ok) {
+      return;
+    }
+    console.warn(`[Telegram] Bot API ${method} fallback warning:`, data.description || res.status);
+  }
+
   if (!mtprotoClient) {
     throw new Error('MTPROTO_NOT_READY');
   }
   preventExportedSenderAutoDisconnect(mtprotoClient);
-  const stat = fs.statSync(filePath);
   await mtprotoClient.sendFile(chatId, {
     file: filePath,
     caption: captionAr,

@@ -37,7 +37,12 @@ class LocalDownloadWorker(
         runCatching { setForeground(createForegroundInfo(fileName, 0)) }
 
         return try {
-            val req = Request.Builder().url(url).get().build()
+            val authToken = inputData.getString(KEY_AUTH_TOKEN)
+            val reqBuilder = Request.Builder().url(url).get()
+            if (!authToken.isNullOrBlank()) {
+                reqBuilder.header("Authorization", "Bearer $authToken")
+            }
+            val req = reqBuilder.build()
             val response = client.newCall(req).execute()
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
 
@@ -114,5 +119,6 @@ class LocalDownloadWorker(
         const val KEY_URL = "url"
         const val KEY_FILE_NAME = "file_name"
         const val KEY_MIME_TYPE = "mime_type"
+        const val KEY_AUTH_TOKEN = "auth_token"
     }
 }

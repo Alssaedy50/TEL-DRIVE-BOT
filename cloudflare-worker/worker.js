@@ -295,6 +295,47 @@ async function fsDelete(env, docPath) {
   });
 }
 
+async function fsQueryJobsByUid(env, uid, limit = 40) {
+  const token = await getServiceAccountToken(env);
+  const dbId = (env.FIRESTORE_DATABASE_ID || FIRESTORE_DB_ID).trim();
+  const queryUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${encodeURIComponent(dbId)}/documents:runQuery`;
+  const res = await fetch(queryUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'jobs' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'uid' },
+            op: 'EQUAL',
+            value: { stringValue: String(uid) },
+          },
+        },
+        limit: 100,
+      },
+    }),
+  });
+  if (!res.ok) return [];
+  const rows = await res.json().catch(() => []);
+  if (!Array.isArray(rows)) return [];
+  const items = [];
+  for (const r of rows) {
+    if (r && r.document && r.document.fields) {
+      const obj = fromFsVal({ mapValue: { fields: r.document.fields } });
+      if (obj) {
+        if (!obj.id) obj.id = String(r.document.name || '').split('/').pop() || '';
+        items.push(obj);
+      }
+    }
+  }
+  items.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+  return items.slice(0, limit);
+}
+
 async function fsFindUserByTelegramChatId(env, chatId) {
   const token = await getServiceAccountToken(env);
   const dbId = (env.FIRESTORE_DATABASE_ID || FIRESTORE_DB_ID).trim();
@@ -989,14 +1030,49 @@ export default {
           });
         }
 
+        // GET /api/jobs
+        if (request.method === 'GET' && path === '/api/jobs') {
+          const jobs = await fsQueryJobsByUid(env, user.uid, 40);
+          return jsonResp({ jobs });
+        }
+
+        // GET /api/jobs/:jobId/download (streams completed Drive file to Android phone)
+        const dlJobMatch = path.match(/^\/api\/jobs\/([^/]+)\/download$/);
+        if (request.method === 'GET' && dlJobMatch) {
+          const jobId = decodeURIComponent(dlJobMatch[1]);
+          const job = await fsGet(env, `jobs/${jobId}`);
+          if (!job || job.uid !== user.uid || !job.driveFileId) {
+            return jsonResp({ errorAr: 'الملف غير جاهز للتحميل بعد.' }, 404);
+          }
+          const accessToken = await getValidDriveAccessToken(user, env);
+          const driveRes = await fetch(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(job.driveFileId)}?alt=media`,
+            { headers: { Authorization: `Bearer ${accessToken}` } }
+          );
+          if (!driveRes.ok || !driveRes.body) {
+            return jsonResp({ errorAr: 'تعذّر قراءة الملف من درايف.' }, 502);
+          }
+          const headers = new Headers();
+          headers.set('Content-Type', job.mimeType || 'application/octet-stream');
+          const cl = driveRes.headers.get('Content-Length');
+          if (cl) headers.set('Content-Length', cl);
+          headers.set('Access-Control-Allow-Origin', '*');
+          return new Response(driveRes.body, { status: 200, headers });
+        }
+
         // POST /api/jobs/start
         if (request.method === 'POST' && path === '/api/jobs/start') {
           const body = await request.json().catch(() => ({}));
           const mediaUrl = String(body.url || '').trim();
           if (!mediaUrl) return jsonResp({ errorAr: 'الرابط غير صالح.' }, 400);
 
-          const destination = body.destination === 'telegram' ? 'telegram' : 'drive';
-          if (destination === 'drive' && !user.driveLinked) {
+          const destination =
+            body.destination === 'telegram'
+              ? 'telegram'
+              : body.destination === 'phone'
+              ? 'phone'
+              : 'drive';
+          if ((destination === 'drive' || destination === 'phone') && !user.driveLinked) {
             return jsonResp({ errorAr: 'يرجى ربط حساب درايف من الإعدادات أولاً.' }, 400);
           }
           if (destination === 'telegram' && !user.telegramChatId) {

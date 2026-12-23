@@ -55,15 +55,60 @@ class EngineApiClient(context: Context? = null) {
         }.getOrDefault(false)
     }
 
-    private suspend fun getIdToken(): String {
+    suspend fun getIdToken(forceRefresh: Boolean = false): String {
         val firebaseReady = runCatching { FirebaseApp.getInstance() }.isSuccess
         if (!firebaseReady) {
             throw ApiException("خدمة تسجيل الدخول غير مهيأة حالياً.")
         }
         val user = FirebaseAuth.getInstance().currentUser
             ?: throw ApiException("يرجى تسجيل الدخول بحساب جوجل أولاً.")
-        val result = user.getIdToken(false).await()
+        val result = user.getIdToken(forceRefresh).await()
         return result.token ?: throw ApiException("تعذّر التحقق من الجلسة، أعد الدخول.")
+    }
+
+    fun getCachedProfile(): AccountProfile? {
+        val raw = prefs?.getString(KEY_CACHED_PROFILE, null) ?: return null
+        return runCatching {
+            val j = JSONObject(raw)
+            val s = j.optJSONObject("settings") ?: JSONObject()
+            AccountProfile(
+                uid = j.optString("uid"),
+                email = j.optString("email"),
+                displayName = j.optString("displayName"),
+                isAdmin = j.optBoolean("isAdmin", false),
+                driveLinked = j.optBoolean("driveLinked", false),
+                telegramLinked = j.optBoolean("telegramLinked", false),
+                telegramUsername = j.optString("telegramUsername").takeIf { it.isNotBlank() && it != "null" },
+                botUsername = j.optString("botUsername").takeIf { it.isNotBlank() && it != "null" },
+                settings = UserSettings(
+                    defaultFolderId = s.optString("defaultFolderId").takeIf { it.isNotBlank() && it != "null" },
+                    defaultFolderName = s.optString("defaultFolderName", "ملفات تليجرام"),
+                    defaultDestination = s.optString("defaultDestination", "drive"),
+                    defaultQuality = s.optString("defaultQuality", "720"),
+                    autoCategorize = s.optBoolean("autoCategorize", true),
+                    skipDuplicates = s.optBoolean("skipDuplicates", true)
+                )
+            )
+        }.getOrNull()
+    }
+
+    fun clearCachedProfile() {
+        prefs?.edit()?.remove(KEY_CACHED_PROFILE)?.apply()
+    }
+
+    private fun executeRequest(baseUrl: String, method: String, path: String, token: String, body: JSONObject?): Pair<Int, String> {
+        val builder = Request.Builder()
+            .url("$baseUrl$path")
+            .header("Authorization", "Bearer $token")
+        when (method) {
+            "GET" -> builder.get()
+            "POST" -> builder.post((body?.toString() ?: "{}").toRequestBody(jsonMedia))
+            "PUT" -> builder.put((body?.toString() ?: "{}").toRequestBody(jsonMedia))
+            "DELETE" -> builder.delete()
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+            return resp.code to resp.body?.string().orEmpty()
+        }
     }
 
     private suspend fun requestJson(
@@ -72,27 +117,18 @@ class EngineApiClient(context: Context? = null) {
         body: JSONObject? = null
     ): JSONObject = withContext(Dispatchers.IO) {
         val baseUrl = requireBaseUrl()
-        val token = getIdToken()
-        val builder = Request.Builder()
-            .url("$baseUrl$path")
-            .header("Authorization", "Bearer $token")
-
-        when (method) {
-            "GET" -> builder.get()
-            "POST" -> builder.post((body?.toString() ?: "{}").toRequestBody(jsonMedia))
-            "PUT" -> builder.put((body?.toString() ?: "{}").toRequestBody(jsonMedia))
-            "DELETE" -> builder.delete()
+        var (code, raw) = executeRequest(baseUrl, method, path, getIdToken(false), body)
+        if (code == 401) {
+            val fresh = executeRequest(baseUrl, method, path, getIdToken(true), body)
+            code = fresh.first
+            raw = fresh.second
         }
-
-        val response = client.newCall(builder.build()).execute()
-        val raw = response.body?.string().orEmpty()
         val json = try {
             if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
         } catch (_: Exception) {
             JSONObject()
         }
-
-        if (!response.isSuccessful) {
+        if (code !in 200..299) {
             throw ApiException(json.optString("errorAr").ifBlank { "تعذّر الاتصال بالخدمة حالياً." })
         }
         json
@@ -100,6 +136,7 @@ class EngineApiClient(context: Context? = null) {
 
     suspend fun getAccountMe(): AccountProfile {
         val j = requestJson("GET", "/api/account/me")
+        prefs?.edit()?.putString(KEY_CACHED_PROFILE, j.toString())?.apply()
         val s = j.optJSONObject("settings") ?: JSONObject()
         return AccountProfile(
             uid = j.optString("uid"),
@@ -257,6 +294,28 @@ class EngineApiClient(context: Context? = null) {
     suspend fun removeMember(email: String) {
         val encoded = java.net.URLEncoder.encode(email, "UTF-8")
         requestJson("DELETE", "/api/admin/members/$encoded")
+    }
+
+    suspend fun listJobs(): List<TransferJob> {
+        val j = requestJson("GET", "/api/jobs")
+        val arr = j.optJSONArray("jobs") ?: JSONArray()
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            TransferJob(
+                id = o.optString("id"),
+                source = o.optString("source", "telegram_file"),
+                destination = o.optString("destination", "drive"),
+                status = o.optString("status", "queued"),
+                fileName = o.optString("fileName", "ملف"),
+                totalBytes = o.optLong("totalBytes", 0L),
+                bytesTransferred = o.optLong("bytesTransferred", 0L),
+                speedBps = o.optLong("speedBps", 0L),
+                queuePosition = o.optInt("queuePosition", 0),
+                driveFolderName = o.optString("driveFolderName").takeIf { it.isNotBlank() && it != "null" },
+                errorMessageAr = o.optString("errorMessageAr").takeIf { it.isNotBlank() && it != "null" },
+                createdAt = o.optLong("createdAt", 0L)
+            )
+        }
     }
 
     companion object {
