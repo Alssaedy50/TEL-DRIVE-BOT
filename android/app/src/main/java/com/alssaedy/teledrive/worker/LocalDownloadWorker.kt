@@ -531,6 +531,7 @@ class LocalDownloadWorker(
 
     companion object {
         const val TAG_LOCAL_DOWNLOAD = "naqel_local_dl"
+        private const val MAX_RETRIES = 8
         const val KEY_URL = "url"
         const val KEY_AUDIO_URL = "audio_url"
         const val KEY_FALLBACK_URL = "fallback_url"

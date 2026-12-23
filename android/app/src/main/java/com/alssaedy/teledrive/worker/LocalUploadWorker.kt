@@ -133,7 +133,7 @@ class LocalUploadWorker(
     }
 
     private fun createForegroundInfo(fileName: String, destLabel: String, progress: Int): ForegroundInfo {
-        val notification = NotificationCompat.Builder(applicationContext, TeleDriveApp.CHANNEL_ID)
+        val notification = NotificationCompat.Builder(applicationContext, TeleDriveApp.CHANNEL_TRANSFERS)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle("جارٍ الرفع إلى $destLabel")
             .setContentText(fileName)
