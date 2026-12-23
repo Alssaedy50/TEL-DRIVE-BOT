@@ -132,6 +132,8 @@ async function main(): Promise<void> {
   }
 
   initFirebaseAdmin();
+  const dbId = await resolveFirestoreDatabase();
+  console.log(`[Worker] Firebase Admin initialized (Firestore DB: ${dbId}).`);
   if (CONFIG.telegramBotToken) {
     let saEnc: string | undefined;
     try {
@@ -144,11 +146,16 @@ async function main(): Promise<void> {
         const tag = cipher.getAuthTag();
         saEnc = Buffer.concat([iv, tag, enc]).toString('base64url');
       }
-    } catch {}
-    await saveBotRuntimeToken(encryptSecret(CONFIG.telegramBotToken), saEnc);
+    } catch (e) {
+      console.warn('[Worker] Failed to encrypt botTokenSaEnc:', (e as Error).message);
+    }
+    try {
+      await saveBotRuntimeToken(encryptSecret(CONFIG.telegramBotToken), saEnc);
+      console.log(`[Worker] Synced bot runtime token to Firestore (${dbId}, saEnc=${Boolean(saEnc)}).`);
+    } catch (e) {
+      console.warn('[Worker] Failed to save bot runtime token:', (e as Error).message);
+    }
   }
-  const dbId = await resolveFirestoreDatabase();
-  console.log(`[Worker] Firebase Admin initialized (Firestore DB: ${dbId}).`);
 
   const tgReady = await initTelegramForWorker(WEBHOOK_MODE);
   if (tgReady) {
