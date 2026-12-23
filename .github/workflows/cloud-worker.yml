@@ -53,12 +53,16 @@ jobs:
           cache: 'npm'
           cache-dependency-path: cloud-engine/package-lock.json
 
-      - name: Install yt-dlp, PO Token provider, and verify ffmpeg
+      - name: Install yt-dlp, Deno EJS runtime, PO Token provider, and verify ffmpeg
         if: steps.secrets_check.outputs.ready == 'true'
         run: |
           if ! command -v ffmpeg >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
           fi
+          if ! command -v deno >/dev/null 2>&1; then
+            curl -fsSL https://deno.land/install.sh | sh -s -- -y >/dev/null 2>&1 || true
+          fi
+          echo "$HOME/.deno/bin" >> "$GITHUB_PATH"
           pip3 install --user --break-system-packages -q --upgrade yt-dlp bgutil-ytdlp-pot-provider || true
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           if ! command -v "$HOME/.local/bin/yt-dlp" >/dev/null 2>&1; then
@@ -66,6 +70,7 @@ jobs:
             sudo chmod a+rx /usr/local/bin/yt-dlp
           fi
           ffmpeg -version | head -n 1
+          ("$HOME/.deno/bin/deno" --version || deno --version || true) | head -n 1
           "$HOME/.local/bin/yt-dlp" --version || yt-dlp --version
 
       - name: Start bgutil PO Token HTTP server (port 4416)

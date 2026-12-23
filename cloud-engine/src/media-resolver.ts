@@ -255,9 +255,12 @@ export async function downloadMediaToTemp(opts: {
       const decoded = rawCookies.includes('youtube.com')
         ? rawCookies
         : Buffer.from(rawCookies, 'base64').toString('utf8');
-      if (decoded.includes('youtube.com')) {
+      const hasAuthCookie = /\b(SAPISID|__Secure-3PSID|__Secure-1PSID|SID|HSID|SSID)\b/.test(decoded);
+      if (decoded.includes('youtube.com') && hasAuthCookie) {
         cookiesPath = path.join(tempDir, 'cookies.txt');
         fs.writeFileSync(cookiesPath, decoded, 'utf8');
+      } else if (decoded.includes('youtube.com')) {
+        console.warn('[yt-dlp] Ignoring visitor-only cookies (missing Google auth session cookies).');
       }
     } catch {
       cookiesPath = null;
@@ -271,15 +274,22 @@ export async function downloadMediaToTemp(opts: {
       '--no-check-certificates',
       '--geo-bypass',
       '--js-runtimes',
+      'deno',
+      '--js-runtimes',
       'node',
+      '--remote-components',
+      'ejs:github',
       '-o',
       outTemplate,
     ];
     if (useCookies && cookiesPath) {
       a.push('--cookies', cookiesPath);
     }
-    if (isYoutube && clientProfile) {
-      a.push('--extractor-args', `youtube:player_client=${clientProfile}`);
+    if (isYoutube) {
+      a.push('--extractor-args', 'youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416');
+      if (clientProfile) {
+        a.push('--extractor-args', `youtube:player_client=${clientProfile}`);
+      }
     }
     if (opts.quality === 'audio') {
       a.push('-f', 'bestaudio[ext=m4a]/bestaudio/best', '--extract-audio', '--audio-format', 'm4a');
@@ -327,18 +337,18 @@ export async function downloadMediaToTemp(opts: {
 
   const attempts = isYoutube
     ? [
-        // Layer 1: Automatic PO Token / clean clients WITHOUT cookies first (preserves cookie health)
-        buildArgs('mweb,web,android_vr', false, false),
-        buildArgs('mweb,web', true, false),
-        buildArgs('tv_embedded,android_vr', true, false),
-        // Layer 2: Stored Admin cookies fallback (from App/Firestore or GitHub Secret)
+        // Layer 1: Verified logged-in cookies + bgutil PO Token + Deno EJS (highest success on Azure IPs)
         ...(cookiesPath
           ? [
-              buildArgs('web,mweb,tv', false, true),
-              buildArgs('android_vr', true, true),
+              buildArgs('mweb,web,tv', false, true),
+              buildArgs('web,tv_embedded', true, true),
             ]
           : []),
-        buildArgs('android_vr', true, false),
+        // Layer 2: Cookie-less PO Token + Deno EJS clients
+        buildArgs('mweb,web,tv_simply', false, false),
+        buildArgs('tv_simply,mweb,android_vr', true, false),
+        buildArgs('android_vr,ios', true, false),
+        buildArgs('', true, false),
       ]
     : [buildArgs('', false, false), buildArgs('', true, false)];
 
