@@ -52,7 +52,11 @@ data class MainUiState(
     val folders: List<DriveFolder> = emptyList(),
     val currentDriveFolder: DriveFolder? = null,
     val driveFiles: List<DriveFileItem> = emptyList(),
+    val driveSort: String = "date_desc",
     val isLoadingDriveFiles: Boolean = false,
+    val transferFolderId: String? = null,
+    val transferFolderName: String? = null,
+    val youtubeCookiesConfigured: Boolean = false,
     val members: List<AllowedMember> = emptyList(),
     val maxMembers: Int = 50
 )
@@ -281,7 +285,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 if (prof.driveLinked) loadFolders()
-                if (prof.isAdmin) loadMembers()
+                if (prof.isAdmin) {
+                    loadMembers()
+                    loadYoutubeCookiesStatus()
+                }
             }
             .onFailure { err ->
                 val msg = if (err is ApiException) err.messageAr else "تعذّر الاتصال بالخدمة السحابية."
@@ -452,8 +459,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 quality = s.selectedQuality,
                 title = inspected?.title ?: "ملف وسائط",
                 estimatedBytes = fmt?.estimatedBytes ?: 0L,
-                folderId = s.profile.settings.defaultFolderId,
-                folderName = s.profile.settings.defaultFolderName
+                folderId = s.transferFolderId ?: s.profile.settings.defaultFolderId,
+                folderName = s.transferFolderName ?: s.profile.settings.defaultFolderName
             )
         }.onSuccess {
             _state.update {
@@ -551,7 +558,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isLoadingDriveFiles = true
             )
         }
-        runCatching { api.listDriveFiles(folder.id) }
+        runCatching { api.listDriveFiles(folder.id, _state.value.driveSort) }
             .onSuccess { files ->
                 _state.update { it.copy(driveFiles = files, isLoadingDriveFiles = false) }
             }
@@ -614,11 +621,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
     }
 
+    fun setTransferFolder(folderId: String?, folderName: String?) {
+        _state.update { it.copy(transferFolderId = folderId, transferFolderName = folderName) }
+    }
+
+    fun setDriveSort(sort: String) {
+        _state.update { it.copy(driveSort = sort) }
+        val open = _state.value.currentDriveFolder
+        if (open != null) {
+            openDriveFolder(open)
+        } else {
+            val sortedFolders = when (sort) {
+                "name_asc" -> _state.value.folders.sortedBy { it.name.lowercase() }
+                else -> _state.value.folders
+            }
+            _state.update { it.copy(folders = sortedFolders) }
+        }
+    }
+
     fun createFolder(name: String) = viewModelScope.launch {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return@launch
+        val parentId = _state.value.currentDriveFolder?.id
         _state.update { it.copy(isBusy = true) }
-        runCatching { api.createDriveFolder(trimmed) }
+        runCatching { api.createDriveFolder(trimmed, parentId) }
             .onSuccess { folder ->
                 _state.update {
                     it.copy(
@@ -627,9 +653,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         messageAr = "تم إنشاء المجلد."
                     )
                 }
+                if (parentId != null) {
+                    refreshCurrentDriveFolder()
+                }
             }
             .onFailure {
                 _state.update { it.copy(isBusy = false, messageAr = "تعذّر إنشاء المجلد.") }
+            }
+    }
+
+    fun renameDriveItem(fileId: String, newName: String) = viewModelScope.launch {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return@launch
+        _state.update { it.copy(isBusy = true) }
+        runCatching { api.renameDriveFile(fileId, trimmed) }
+            .onSuccess {
+                _state.update { it.copy(isBusy = false, messageAr = "تم تغيير الاسم بنجاح.") }
+                refreshCurrentDriveFolder()
+                loadFolders()
+            }
+            .onFailure { err ->
+                val msg = if (err is ApiException) err.messageAr else "تعذّر تغيير الاسم."
+                _state.update { it.copy(isBusy = false, messageAr = msg) }
+            }
+    }
+
+    fun moveDriveItem(fileId: String, targetFolderId: String) = viewModelScope.launch {
+        val currentParent = _state.value.currentDriveFolder?.id
+        _state.update { it.copy(isBusy = true) }
+        runCatching { api.moveDriveFile(fileId, targetFolderId, currentParent) }
+            .onSuccess {
+                _state.update { it.copy(isBusy = false, messageAr = "تم نقل الملف إلى المجلد المحدد.") }
+                refreshCurrentDriveFolder()
+                loadFolders()
+            }
+            .onFailure { err ->
+                val msg = if (err is ApiException) err.messageAr else "تعذّر نقل الملف."
+                _state.update { it.copy(isBusy = false, messageAr = msg) }
+            }
+    }
+
+    fun deleteDriveItem(fileId: String) = viewModelScope.launch {
+        _state.update { it.copy(isBusy = true) }
+        runCatching { api.deleteDriveFile(fileId) }
+            .onSuccess {
+                _state.update { it.copy(isBusy = false, messageAr = "تم نقل العنصر إلى سلة المهملات في درايف.") }
+                refreshCurrentDriveFolder()
+                loadFolders()
+            }
+            .onFailure { err ->
+                val msg = if (err is ApiException) err.messageAr else "تعذّر حذف العنصر."
+                _state.update { it.copy(isBusy = false, messageAr = msg) }
+            }
+    }
+
+    fun loadYoutubeCookiesStatus() = viewModelScope.launch {
+        runCatching { api.getYoutubeCookiesStatus() }
+            .onSuccess { configured -> _state.update { it.copy(youtubeCookiesConfigured = configured) } }
+    }
+
+    fun saveYoutubeCookies(cookiesText: String) = viewModelScope.launch {
+        _state.update { it.copy(isBusy = true) }
+        runCatching { api.saveYoutubeCookies(cookiesText) }
+            .onSuccess {
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        youtubeCookiesConfigured = true,
+                        messageAr = "تم تفعيل كوكيز يوتيوب السحابي وحفظها لجميع الأصدقاء."
+                    )
+                }
+            }
+            .onFailure { err ->
+                val msg = if (err is ApiException) err.messageAr else "تعذّر حفظ كوكيز يوتيوب."
+                _state.update { it.copy(isBusy = false, messageAr = msg) }
+            }
+    }
+
+    fun clearYoutubeCookies() = viewModelScope.launch {
+        _state.update { it.copy(isBusy = true) }
+        runCatching { api.clearYoutubeCookies() }
+            .onSuccess {
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        youtubeCookiesConfigured = false,
+                        messageAr = "تم مسح كوكيز يوتيوب الاحتياطية."
+                    )
+                }
+            }
+            .onFailure {
+                _state.update { it.copy(isBusy = false, messageAr = "تعذّر مسح الكوكيز.") }
             }
     }
 

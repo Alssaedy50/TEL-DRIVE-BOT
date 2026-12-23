@@ -1,5 +1,10 @@
 package com.alssaedy.teledrive.ui
 
+import android.annotation.SuppressLint
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -123,11 +128,66 @@ fun HomeScreen(
     onUrlChange: (String) -> Unit,
     onDestinationChange: (String) -> Unit,
     onQualityChange: (String) -> Unit,
+    onSelectTransferFolder: (String?, String?) -> Unit,
     onInspect: () -> Unit,
     onStart: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     val inspected = state.inspectResult
+    var showFolderPicker by remember { mutableStateOf(false) }
+
+    if (showFolderPicker) {
+        AlertDialog(
+            onDismissRequest = { showFolderPicker = false },
+            containerColor = CardDark,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("اختر مجلد الحفظ في درايف", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                if (state.folders.isEmpty()) {
+                    Text("لا توجد مجلدات محمّلة بعد.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 300.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(state.folders, key = { it.id }) { folder ->
+                            val activeId = state.transferFolderId ?: state.profile.settings.defaultFolderId
+                            val isSelected = activeId == folder.id
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) AccentPillBg else CardElevated,
+                                border = BorderStroke(1.dp, if (isSelected) AccentPillBorder else CardBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onSelectTransferFolder(folder.id, folder.name)
+                                        showFolderPicker = false
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Folder, contentDescription = null, tint = if (isSelected) BrandBlue else TextMuted, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(folder.name, color = if (isSelected) BrandBlue else TextPrimary, modifier = Modifier.weight(1f), fontSize = 13.sp)
+                                    if (isSelected) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFolderPicker = false }) {
+                    Text("إغلاق", color = BrandBlue)
+                }
+            }
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -284,6 +344,41 @@ fun HomeScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Per-transfer target Drive folder selector
+                if (state.selectedDestination == "drive" && state.profile.driveLinked) {
+                    Spacer(Modifier.height(10.dp))
+                    val activeFolderName = state.transferFolderName ?: state.profile.settings.defaultFolderName
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = CardElevated,
+                        border = BorderStroke(1.dp, CardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showFolderPicker = true }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = BrandTeal, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "مجلد الحفظ: $activeFolderName",
+                                    fontSize = 12.sp,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text("تغيير", fontSize = 11.5.sp, color = BrandBlue, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -766,11 +861,130 @@ fun DriveFoldersScreen(
     onSelectDefault: (String, String) -> Unit,
     onOpenFolder: (DriveFolder) -> Unit,
     onCloseFolder: () -> Unit,
+    onSortChange: (String) -> Unit,
     onDownloadFile: (DriveFileItem) -> Unit,
     onSendFileToTelegram: (DriveFileItem) -> Unit,
+    onRenameItem: (String, String) -> Unit,
+    onMoveItem: (String, String) -> Unit,
+    onDeleteItem: (String) -> Unit,
     onLinkDrive: () -> Unit
 ) {
     var newFolderName by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    var moveTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var deleteTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    // Rename Dialog
+    renameTarget?.let { (id, _) ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = CardDark,
+            title = { Text("تغيير الاسم", style = MaterialTheme.typography.titleMedium, color = TextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentPillBorder,
+                        unfocusedBorderColor = CardBorder,
+                        focusedContainerColor = CardElevated,
+                        unfocusedContainerColor = CardElevated,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val trimmed = renameInput.trim()
+                    if (trimmed.isNotEmpty()) onRenameItem(id, trimmed)
+                    renameTarget = null
+                }) {
+                    Text("حفظ", color = BrandBlue, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) {
+                    Text("إلغاء", color = TextMuted)
+                }
+            }
+        )
+    }
+
+    // Move Dialog
+    moveTarget?.let { (id, name) ->
+        val destinations = state.folders.filter { it.id != id && it.id != state.currentDriveFolder?.id }
+        AlertDialog(
+            onDismissRequest = { moveTarget = null },
+            containerColor = CardDark,
+            title = { Text("نقل «$name» إلى مجلد", style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                if (destinations.isEmpty()) {
+                    Text("لا توجد مجلدات أخرى متاحة للنقل إليها.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 280.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(destinations, key = { it.id }) { folder ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = CardElevated,
+                                border = BorderStroke(1.dp, CardBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onMoveItem(id, folder.id)
+                                        moveTarget = null
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Folder, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(folder.name, color = TextPrimary, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { moveTarget = null }) {
+                    Text("إلغاء", color = TextMuted)
+                }
+            }
+        )
+    }
+
+    // Delete Confirm Dialog
+    deleteTarget?.let { (id, name) ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = CardDark,
+            title = { Text("حذف من درايف", style = MaterialTheme.typography.titleMedium, color = TextPrimary) },
+            text = { Text("هل تريد نقل «$name» إلى سلة المهملات في جوجل درايف؟", style = MaterialTheme.typography.bodySmall, color = TextSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteItem(id)
+                    deleteTarget = null
+                }) {
+                    Text("حذف", color = StatusRed, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) {
+                    Text("إلغاء", color = TextMuted)
+                }
+            }
+        )
+    }
 
     if (!state.profile.driveLinked) {
         Box(
@@ -814,8 +1028,8 @@ fun DriveFoldersScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Folder header when inside a folder
         if (openFolder != null) {
-            // Inside a folder header
             item {
                 val isDefault = state.profile.settings.defaultFolderId == openFolder.id
                 RefinedCard {
@@ -835,7 +1049,7 @@ fun DriveFoldersScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                if (isDefault) "المجلد الافتراضي للحفظ" else "ملفات المجلد",
+                                if (isDefault) "المجلد الافتراضي للحفظ" else "إدارة ملفات المجلد",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isDefault) BrandTeal else TextMuted
                             )
@@ -851,7 +1065,101 @@ fun DriveFoldersScreen(
                     }
                 }
             }
+        }
 
+        // Create folder / subfolder bar
+        item {
+            RefinedCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newFolderName,
+                        onValueChange = { newFolderName = it },
+                        placeholder = {
+                            Text(
+                                if (openFolder != null) "مجلد فرعي جديد..." else ArabicText.BTN_NEW_FOLDER,
+                                fontSize = 12.5.sp,
+                                color = TextMuted
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = AccentPillBorder,
+                            unfocusedBorderColor = CardBorder,
+                            focusedContainerColor = CardElevated,
+                            unfocusedContainerColor = CardElevated
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            onCreateFolder(newFolderName)
+                            newFolderName = ""
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentPillBg, contentColor = BrandBlue),
+                        border = BorderStroke(1.dp, AccentPillBorder),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier.height(46.dp)
+                    ) {
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                    if (openFolder == null) {
+                        IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TextMuted, modifier = Modifier.size(19.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sort segmented pill bar
+        item {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = CardDark,
+                border = BorderStroke(1.dp, CardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    val sorts = listOf(
+                        "date_desc" to "الأحدث",
+                        "name_asc" to "الاسم",
+                        "size_desc" to "الحجم"
+                    )
+                    sorts.forEach { (key, label) ->
+                        val active = state.driveSort == key
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (active) AccentPillBg else Color.Transparent)
+                                .clickable { onSortChange(key) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                label,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (active) BrandBlue else TextMuted
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (openFolder != null) {
             if (state.isLoadingDriveFiles) {
                 item {
                     Box(
@@ -877,122 +1185,122 @@ fun DriveFoldersScreen(
             } else {
                 items(state.driveFiles, key = { it.id }) { file ->
                     if (file.isFolder) {
-                        RefinedCard(onClick = { onOpenFolder(DriveFolder(file.id, file.name)) }) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Rounded.Folder, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(22.dp))
-                                Spacer(Modifier.width(10.dp))
-                                Text(file.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                                Icon(Icons.Rounded.ChevronLeft, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
-                            }
-                        }
+                        DriveFolderManageRow(
+                            name = file.name,
+                            isDefault = state.profile.settings.defaultFolderId == file.id,
+                            onOpen = { onOpenFolder(DriveFolder(file.id, file.name)) },
+                            onSelectDefault = { onSelectDefault(file.id, file.name) },
+                            onRename = {
+                                renameInput = file.name
+                                renameTarget = file.id to file.name
+                            },
+                            onMove = { moveTarget = file.id to file.name },
+                            onDelete = { deleteTarget = file.id to file.name }
+                        )
                     } else {
                         DriveFileRowCard(
                             file = file,
                             telegramLinked = state.profile.telegramLinked,
                             onDownload = { onDownloadFile(file) },
-                            onSendTelegram = { onSendFileToTelegram(file) }
+                            onSendTelegram = { onSendFileToTelegram(file) },
+                            onRename = {
+                                renameInput = file.name
+                                renameTarget = file.id to file.name
+                            },
+                            onMove = { moveTarget = file.id to file.name },
+                            onDelete = { deleteTarget = file.id to file.name }
                         )
                     }
                 }
             }
         } else {
-            // Root folders list view
-            item {
-                RefinedCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = newFolderName,
-                            onValueChange = { newFolderName = it },
-                            placeholder = { Text(ArabicText.BTN_NEW_FOLDER, fontSize = 12.5.sp, color = TextMuted) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentPillBorder,
-                                unfocusedBorderColor = CardBorder,
-                                focusedContainerColor = CardElevated,
-                                unfocusedContainerColor = CardElevated
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = {
-                                onCreateFolder(newFolderName)
-                                newFolderName = ""
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentPillBg, contentColor = BrandBlue),
-                            border = BorderStroke(1.dp, AccentPillBorder),
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            modifier = Modifier.height(46.dp)
-                        ) {
-                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TextMuted, modifier = Modifier.size(19.dp))
-                        }
-                    }
-                }
-            }
-
-            item {
-                Text(
-                    "اضغط على أي مجلد لعرض ملفاته وتنزيلها، أو اضغط على النجمة لتعيينه كمجلد افتراضي",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted
+            items(state.folders, key = { it.id }) { folder ->
+                DriveFolderManageRow(
+                    name = folder.name,
+                    isDefault = state.profile.settings.defaultFolderId == folder.id,
+                    onOpen = { onOpenFolder(folder) },
+                    onSelectDefault = { onSelectDefault(folder.id, folder.name) },
+                    onRename = {
+                        renameInput = folder.name
+                        renameTarget = folder.id to folder.name
+                    },
+                    onMove = { moveTarget = folder.id to folder.name },
+                    onDelete = { deleteTarget = folder.id to folder.name }
                 )
             }
+        }
+    }
+}
 
-            items(state.folders, key = { it.id }) { folder ->
-                val selected = state.profile.settings.defaultFolderId == folder.id
-                RefinedCard(
-                    borderColor = if (selected) AccentPillBorder else CardBorder,
-                    onClick = { onOpenFolder(folder) }
+@Composable
+private fun DriveFolderManageRow(
+    name: String,
+    isDefault: Boolean,
+    onOpen: () -> Unit,
+    onSelectDefault: () -> Unit,
+    onRename: () -> Unit,
+    onMove: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    RefinedCard(
+        borderColor = if (isDefault) AccentPillBorder else CardBorder,
+        onClick = onOpen
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isDefault) AccentPillBg else CardElevated),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Folder,
+                    contentDescription = null,
+                    tint = if (isDefault) BrandBlue else TextMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (isDefault) {
+                    Text("المجلد الافتراضي", fontSize = 11.sp, color = BrandTeal)
+                }
+            }
+            IconButton(onClick = onSelectDefault, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = if (isDefault) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    contentDescription = null,
+                    tint = if (isDefault) StatusAmber else TextMuted,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = null, tint = TextMuted, modifier = Modifier.size(19.dp))
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    containerColor = CardElevated
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) AccentPillBg else CardElevated),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Folder,
-                                contentDescription = null,
-                                tint = if (selected) BrandBlue else TextMuted,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(folder.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            if (selected) {
-                                Text("المجلد الافتراضي", fontSize = 11.sp, color = BrandTeal)
-                            }
-                        }
-                        IconButton(
-                            onClick = { onSelectDefault(folder.id, folder.name) },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (selected) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                                contentDescription = null,
-                                tint = if (selected) StatusAmber else TextMuted,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Icon(Icons.Rounded.ChevronLeft, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
-                    }
+                    DropdownMenuItem(
+                        text = { Text("تغيير الاسم", color = TextPrimary, fontSize = 13.sp) },
+                        onClick = { menuOpen = false; onRename() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("نقل إلى مجلد آخر", color = TextPrimary, fontSize = 13.sp) },
+                        onClick = { menuOpen = false; onMove() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("حذف", color = StatusRed, fontSize = 13.sp) },
+                        onClick = { menuOpen = false; onDelete() }
+                    )
                 }
             }
         }
@@ -1004,8 +1312,12 @@ private fun DriveFileRowCard(
     file: DriveFileItem,
     telegramLinked: Boolean,
     onDownload: () -> Unit,
-    onSendTelegram: () -> Unit
+    onSendTelegram: () -> Unit,
+    onRename: () -> Unit,
+    onMove: () -> Unit,
+    onDelete: () -> Unit
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     val icon = when {
         file.mimeType.startsWith("video/") -> Icons.Rounded.VideoFile
         file.mimeType.startsWith("audio/") -> Icons.Rounded.AudioFile
@@ -1041,6 +1353,29 @@ private fun DriveFileRowCard(
                         ArabicText.formatBytes(file.size),
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted
+                    )
+                }
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = null, tint = TextMuted, modifier = Modifier.size(19.dp))
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    containerColor = CardElevated
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("تغيير الاسم", color = TextPrimary, fontSize = 13.sp) },
+                        onClick = { menuOpen = false; onRename() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("نقل إلى مجلد آخر", color = TextPrimary, fontSize = 13.sp) },
+                        onClick = { menuOpen = false; onMove() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("حذف", color = StatusRed, fontSize = 13.sp) },
+                        onClick = { menuOpen = false; onDelete() }
                     )
                 }
             }
@@ -1100,11 +1435,115 @@ fun SettingsScreen(
     onSaveSettings: (UserSettings) -> Unit,
     onAddMember: (String, String) -> Unit,
     onRemoveMember: (String) -> Unit,
+    onSaveYoutubeCookies: (String) -> Unit,
+    onClearYoutubeCookies: () -> Unit,
     onSignOut: () -> Unit
 ) {
     var memberEmail by remember { mutableStateOf("") }
     var serverUrlInput by remember(state.serverUrl) { mutableStateOf(state.serverUrl) }
+    var showYoutubeSetup by remember { mutableStateOf(false) }
+    var showWebLogin by remember { mutableStateOf(false) }
+    var manualCookiesInput by remember { mutableStateOf("") }
     val settings = state.profile.settings
+
+    if (showYoutubeSetup) {
+        AlertDialog(
+            onDismissRequest = { showYoutubeSetup = false; showWebLogin = false },
+            containerColor = CardDark,
+            title = { Text("تفعيل يوتيوب السحابي (احتياطي)", style = MaterialTheme.typography.titleMedium, color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "المحرك السحابي يعمل تلقائياً بدون كوكيز. يمكنك هنا إضافة كوكيز حساب جوجل ثانوي كطبقة احتياطية للملفات المقيدة.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    if (showWebLogin) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(300.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        ) {
+                            YoutubeCookieWebView()
+                        }
+                        Button(
+                            onClick = {
+                                val raw = CookieManager.getInstance().getCookie("https://www.youtube.com").orEmpty()
+                                val mRaw = CookieManager.getInstance().getCookie("https://m.youtube.com").orEmpty()
+                                val merged = listOf(raw, mRaw).filter { it.isNotBlank() }.joinToString("; ")
+                                if (merged.isNotBlank()) {
+                                    val netscape = buildString {
+                                        appendLine("# Netscape HTTP Cookie File")
+                                        merged.split(";").map { it.trim() }.filter { it.contains("=") }.forEach { kv ->
+                                            val k = kv.substringBefore("=").trim()
+                                            val v = kv.substringAfter("=").trim()
+                                            if (k.isNotEmpty()) {
+                                                appendLine(".youtube.com	TRUE	/	TRUE	2147483647	$k	$v")
+                                            }
+                                        }
+                                    }
+                                    onSaveYoutubeCookies(netscape)
+                                    showYoutubeSetup = false
+                                    showWebLogin = false
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color(0xFF06131D)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("التقاط الكوكيز وحفظها الآن", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { showWebLogin = true },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, AccentPillBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = AccentPillBg.copy(alpha = 0.5f), contentColor = BrandBlue),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("فتح يوتيوب لتسجيل الدخول المدمج", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        OutlinedTextField(
+                            value = manualCookiesInput,
+                            onValueChange = { manualCookiesInput = it },
+                            placeholder = { Text("أو الصق محتوى cookies.txt هنا...", fontSize = 11.5.sp, color = TextMuted) },
+                            maxLines = 4,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentPillBorder,
+                                unfocusedBorderColor = CardBorder,
+                                focusedContainerColor = CardElevated,
+                                unfocusedContainerColor = CardElevated,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (manualCookiesInput.trim().contains("youtube.com")) {
+                            Button(
+                                onClick = {
+                                    onSaveYoutubeCookies(manualCookiesInput.trim())
+                                    manualCookiesInput = ""
+                                    showYoutubeSetup = false
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color(0xFF06131D)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("حفظ النص", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showYoutubeSetup = false; showWebLogin = false }) {
+                    Text("إغلاق", color = TextMuted)
+                }
+            }
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -1259,6 +1698,41 @@ fun SettingsScreen(
 
         if (state.profile.isAdmin) {
             item {
+                Text("يوتيوب السحابي (للمشرف)", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                Spacer(Modifier.height(6.dp))
+                RefinedCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            StatusDotLabel(
+                                if (state.youtubeCookiesConfigured) "الكوكيز الاحتياطية مفعّلة" else "الوضع التلقائي (بدون كوكيز)",
+                                state.youtubeCookiesConfigured
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                "يعمل تلقائياً بدون كوكيز، ويمكن إضافة كوكيز احتياطية لجميع الأصدقاء",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Row {
+                            if (state.youtubeCookiesConfigured) {
+                                TextButton(onClick = onClearYoutubeCookies) {
+                                    Text("مسح", color = StatusRed, fontSize = 12.sp)
+                                }
+                            }
+                            TextButton(onClick = { showYoutubeSetup = true }) {
+                                Text(if (state.youtubeCookiesConfigured) "تجديد" else "إعداد", color = BrandBlue, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            item {
                 Text("إدارة الأصدقاء (${state.members.size}/${state.maxMembers})", style = MaterialTheme.typography.bodySmall, color = TextMuted)
                 Spacer(Modifier.height(6.dp))
                 RefinedCard {
@@ -1398,4 +1872,24 @@ private fun StatusDotLabel(label: String, connected: Boolean) {
         Spacer(Modifier.width(7.dp))
         Text(label, style = MaterialTheme.typography.bodyMedium)
     }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun YoutubeCookieWebView() {
+    AndroidView(
+        factory = { ctx ->
+            WebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.userAgentString =
+                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                webViewClient = WebViewClient()
+                loadUrl("https://m.youtube.com")
+            }
+        },
+        modifier = Modifier.fillMaxSize()
+    )
 }

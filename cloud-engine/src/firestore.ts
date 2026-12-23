@@ -299,3 +299,15 @@ export async function sendPushNotification(
     console.warn('[FCM] Failed to send notification:', (err as Error).message);
   }
 }
+
+export async function getYoutubeCookiesFromConfig(): Promise<string | null> {
+  try {
+    const snap = await getDb().collection('config').doc('youtube_cookies').get();
+    if (!snap.exists) return null;
+    const data = snap.data() as any;
+    const raw = typeof data?.cookiesText === 'string' ? data.cookiesText.trim() : '';
+    return raw.includes('youtube.com') ? raw : null;
+  } catch {
+    return null;
+  }
+}

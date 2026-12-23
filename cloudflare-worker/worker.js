@@ -1015,6 +1015,7 @@ export default {
               body: JSON.stringify({
                 name,
                 mimeType: 'application/vnd.google-apps.folder',
+                ...(body.parentId ? { parents: [String(body.parentId)] } : {}),
               }),
             }
           );
@@ -1028,11 +1029,18 @@ export default {
         // GET /api/drive/files?folderId=...
         if (request.method === 'GET' && path === '/api/drive/files') {
           const folderId = (url.searchParams.get('folderId') || 'root').trim();
+          const sortParam = (url.searchParams.get('sort') || 'date_desc').trim();
+          const orderBy =
+            sortParam === 'name_asc'
+              ? 'folder,name'
+              : sortParam === 'size_desc'
+                ? 'folder,quotaBytesUsed%20desc'
+                : 'folder,modifiedTime%20desc';
           const accessToken = await getValidDriveAccessToken(user, env);
           const safeId = folderId.replace(/'/g, "\\'");
           const q = encodeURIComponent(`'${safeId}' in parents and trashed=false`);
           const res = await fetch(
-            `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType,size,modifiedTime)&orderBy=folder,modifiedTime%20desc&pageSize=100`,
+            `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType,size,modifiedTime)&orderBy=${orderBy}&pageSize=100`,
             { headers: { Authorization: `Bearer ${accessToken}` } }
           );
           const data = await res.json().catch(() => ({}));
@@ -1123,6 +1131,113 @@ export default {
           await fsSet(env, `jobs/${jobId}`, job, false);
           await triggerCloudWorker(env, 'drive-to-telegram');
           return jsonResp({ ok: true, jobId });
+        }
+
+        // PATCH /api/drive/files/:fileId (rename and/or move to another folder)
+        const patchDriveMatch = path.match(/^\/api\/drive\/files\/([^/]+)$/);
+        if (request.method === 'PATCH' && patchDriveMatch) {
+          const fileId = decodeURIComponent(patchDriveMatch[1]);
+          const body = await request.json().catch(() => ({}));
+          const accessToken = await getValidDriveAccessToken(user, env);
+          const queryParts = ['fields=id,name,mimeType,size,parents'];
+          const newName = typeof body.name === 'string' ? body.name.trim() : '';
+          const targetFolderId = typeof body.targetFolderId === 'string' ? body.targetFolderId.trim() : '';
+          let currentParentId = typeof body.currentParentId === 'string' ? body.currentParentId.trim() : '';
+
+          if (targetFolderId) {
+            if (!currentParentId) {
+              const metaRes = await fetch(
+                `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=parents`,
+                { headers: { Authorization: `Bearer ${accessToken}` } }
+              );
+              if (metaRes.ok) {
+                const meta = await metaRes.json().catch(() => ({}));
+                if (Array.isArray(meta.parents) && meta.parents.length > 0) {
+                  currentParentId = meta.parents.join(',');
+                }
+              }
+            }
+            queryParts.push(`addParents=${encodeURIComponent(targetFolderId)}`);
+            if (currentParentId) {
+              queryParts.push(`removeParents=${encodeURIComponent(currentParentId)}`);
+            }
+          }
+
+          const patchBody = {};
+          if (newName) patchBody.name = newName;
+
+          const res = await fetch(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?${queryParts.join('&')}`,
+            {
+              method: 'PATCH',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify(patchBody),
+            }
+          );
+          const updated = await res.json().catch(() => ({}));
+          if (!res.ok || !updated.id) {
+            return jsonResp({ errorAr: 'تعذّر تعديل الملف في درايف.' }, 502);
+          }
+          return jsonResp({ ok: true, file: updated });
+        }
+
+        // DELETE /api/drive/files/:fileId (moves to Drive Trash safely)
+        const delDriveMatch = path.match(/^\/api\/drive\/files\/([^/]+)$/);
+        if (request.method === 'DELETE' && delDriveMatch) {
+          const fileId = decodeURIComponent(delDriveMatch[1]);
+          const accessToken = await getValidDriveAccessToken(user, env);
+          const res = await fetch(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`,
+            {
+              method: 'PATCH',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ trashed: true }),
+            }
+          );
+          if (!res.ok) {
+            return jsonResp({ errorAr: 'تعذّر حذف الملف من درايف.' }, 502);
+          }
+          return jsonResp({ ok: true });
+        }
+
+        // Admin-only YouTube Cloud Cookies management
+        if (path === '/api/admin/youtube-cookies') {
+          if (!user.isAdmin) {
+            return jsonResp({ errorAr: 'هذا الإعداد متاح للمشرف فقط.' }, 403);
+          }
+          if (request.method === 'GET') {
+            const cfg = await fsGet(env, 'config/youtube_cookies');
+            const configured = Boolean(cfg && typeof cfg.cookiesText === 'string' && cfg.cookiesText.includes('youtube.com'));
+            return jsonResp({ configured, updatedAt: Number(cfg?.updatedAt || 0) });
+          }
+          if (request.method === 'PUT') {
+            const body = await request.json().catch(() => ({}));
+            const raw = String(body.cookiesText || '').trim();
+            if (!raw || !raw.includes('youtube.com')) {
+              return jsonResp({ errorAr: 'نص الكوكيز غير صالح. تأكد من تسجيل الدخول إلى يوتيوب أولاً.' }, 400);
+            }
+            const now = Date.now();
+            await fsSet(env, 'config/youtube_cookies', {
+              cookiesText: raw,
+              updatedAt: now,
+              updatedBy: user.email,
+            }, false);
+            return jsonResp({ ok: true, configured: true, updatedAt: now });
+          }
+          if (request.method === 'DELETE') {
+            await fsSet(env, 'config/youtube_cookies', {
+              cookiesText: '',
+              updatedAt: Date.now(),
+              updatedBy: user.email,
+            }, false);
+            return jsonResp({ ok: true, configured: false });
+          }
         }
 
         // POST /api/media/inspect

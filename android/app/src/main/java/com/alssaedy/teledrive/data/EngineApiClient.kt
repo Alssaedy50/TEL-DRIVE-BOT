@@ -105,6 +105,7 @@ class EngineApiClient(context: Context? = null) {
             "GET" -> builder.get()
             "POST" -> builder.post((body?.toString() ?: "{}").toRequestBody(jsonMedia))
             "PUT" -> builder.put((body?.toString() ?: "{}").toRequestBody(jsonMedia))
+            "PATCH" -> builder.patch((body?.toString() ?: "{}").toRequestBody(jsonMedia))
             "DELETE" -> builder.delete()
         }
         client.newCall(builder.build()).execute().use { resp ->
@@ -210,9 +211,10 @@ class EngineApiClient(context: Context? = null) {
         }
     }
 
-    suspend fun listDriveFiles(folderId: String): List<DriveFileItem> {
+    suspend fun listDriveFiles(folderId: String, sort: String = "date_desc"): List<DriveFileItem> {
         val encoded = URLEncoder.encode(folderId, "UTF-8")
-        val j = requestJson("GET", "/api/drive/files?folderId=$encoded")
+        val encodedSort = URLEncoder.encode(sort, "UTF-8")
+        val j = requestJson("GET", "/api/drive/files?folderId=$encoded&sort=$encodedSort")
         val arr = j.optJSONArray("files") ?: JSONArray()
         return buildList {
             for (i in 0 until arr.length()) {
@@ -240,10 +242,42 @@ class EngineApiClient(context: Context? = null) {
         requestJson("POST", "/api/drive/files/$encoded/send-telegram", body)
     }
 
-    suspend fun createDriveFolder(name: String): DriveFolder {
-        val j = requestJson("POST", "/api/drive/folders", JSONObject().put("name", name))
+    suspend fun createDriveFolder(name: String, parentId: String? = null): DriveFolder {
+        val body = JSONObject().put("name", name)
+        if (!parentId.isNullOrBlank()) body.put("parentId", parentId)
+        val j = requestJson("POST", "/api/drive/folders", body)
         val f = j.getJSONObject("folder")
         return DriveFolder(id = f.optString("id"), name = f.optString("name"))
+    }
+
+    suspend fun renameDriveFile(fileId: String, newName: String) {
+        val encoded = URLEncoder.encode(fileId, "UTF-8")
+        requestJson("PATCH", "/api/drive/files/$encoded", JSONObject().put("name", newName))
+    }
+
+    suspend fun moveDriveFile(fileId: String, targetFolderId: String, currentParentId: String? = null) {
+        val encoded = URLEncoder.encode(fileId, "UTF-8")
+        val body = JSONObject().put("targetFolderId", targetFolderId)
+        if (!currentParentId.isNullOrBlank()) body.put("currentParentId", currentParentId)
+        requestJson("PATCH", "/api/drive/files/$encoded", body)
+    }
+
+    suspend fun deleteDriveFile(fileId: String) {
+        val encoded = URLEncoder.encode(fileId, "UTF-8")
+        requestJson("DELETE", "/api/drive/files/$encoded")
+    }
+
+    suspend fun getYoutubeCookiesStatus(): Boolean {
+        val j = requestJson("GET", "/api/admin/youtube-cookies")
+        return j.optBoolean("configured", false)
+    }
+
+    suspend fun saveYoutubeCookies(cookiesText: String) {
+        requestJson("PUT", "/api/admin/youtube-cookies", JSONObject().put("cookiesText", cookiesText))
+    }
+
+    suspend fun clearYoutubeCookies() {
+        requestJson("DELETE", "/api/admin/youtube-cookies")
     }
 
     suspend fun inspectMedia(url: String): MediaInspectResult {

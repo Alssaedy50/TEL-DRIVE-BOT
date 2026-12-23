@@ -134,6 +134,7 @@ class MainActivity : ComponentActivity() {
                                         onUrlChange = viewModel::setInputUrl,
                                         onDestinationChange = viewModel::setDestination,
                                         onQualityChange = viewModel::setQuality,
+                                        onSelectTransferFolder = viewModel::setTransferFolder,
                                         onInspect = { viewModel.inspectUrl(false) },
                                         onStart = viewModel::startTransfer
                                     )
@@ -156,8 +157,12 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onOpenFolder = viewModel::openDriveFolder,
                                         onCloseFolder = viewModel::closeDriveFolder,
+                                        onSortChange = viewModel::setDriveSort,
                                         onDownloadFile = viewModel::downloadDriveFileToPhone,
                                         onSendFileToTelegram = viewModel::sendDriveFileToTelegram,
+                                        onRenameItem = viewModel::renameDriveItem,
+                                        onMoveItem = viewModel::moveDriveItem,
+                                        onDeleteItem = viewModel::deleteDriveItem,
                                         onLinkDrive = launchDriveAuthorization
                                     )
                                     3 -> SettingsScreen(
@@ -173,6 +178,8 @@ class MainActivity : ComponentActivity() {
                                         onSaveSettings = viewModel::saveSettings,
                                         onAddMember = viewModel::addMember,
                                         onRemoveMember = viewModel::removeMember,
+                                        onSaveYoutubeCookies = viewModel::saveYoutubeCookies,
+                                        onClearYoutubeCookies = viewModel::clearYoutubeCookies,
                                         onSignOut = viewModel::signOut
                                     )
                                 }

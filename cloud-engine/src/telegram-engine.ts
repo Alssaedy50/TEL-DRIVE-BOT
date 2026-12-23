@@ -3,6 +3,7 @@ import fs from 'fs';
 import { Api, TelegramClient } from 'telegram';
 import { StringSession } from 'telegram/sessions/index.js';
 import { AR } from './arabic-copy.js';
+import { listDriveFolders } from './drive-stream.js';
 import { CONFIG } from './config.js';
 import {
   consumeTelegramLinkToken,
@@ -72,6 +73,7 @@ function buildSettingsMessage(user: UserAccount, chatId: number, username?: stri
           callback_data: 'toggle_dup',
         },
       ],
+      [{ text: 'اختيار مجلد الحفظ في درايف', callback_data: 'pick_folder' }],
       [
         {
           text: user.driveLinked ? 'تغيير حساب جوجل ودرايف' : 'ربط حساب جوجل ودرايف',
@@ -371,6 +373,59 @@ async function handleUpdate(
           await editBotText(chatId, msgId, view.text, view.replyMarkup);
         } else {
           await sendBotText(chatId, view.text, view.replyMarkup);
+        }
+      }
+    } else if (data === 'pick_folder' && chatId) {
+      const user = await getUserByTelegramChatId(chatId);
+      if (user && user.driveLinked) {
+        try {
+          const folders = await listDriveFolders(user.uid);
+          const rows = folders.slice(0, 12).map((f) => [
+            {
+              text: (user.settings.defaultFolderId === f.id ? '✅ ' : '📁 ') + f.name.slice(0, 32),
+              callback_data: `set_folder_${f.id}`,
+            },
+          ]);
+          if (rows.length === 0) {
+            await sendBotText(chatId, 'لا توجد مجلدات في درايف بعد. أنشئ مجلداً من التطبيق أولاً.');
+          } else {
+            const msgId = Number(cq.message?.message_id || 0);
+            const title = 'اختر المجلد الذي تُحفظ فيه الملفات المحوّلة من تليجرام:';
+            if (msgId) {
+              await editBotText(chatId, msgId, title, { inline_keyboard: rows });
+            } else {
+              await sendBotText(chatId, title, { inline_keyboard: rows });
+            }
+          }
+        } catch {
+          await sendBotText(chatId, 'تعذّر جلب مجلدات درايف حالياً.');
+        }
+      } else if (user) {
+        await sendBotText(chatId, 'اربط حساب جوجل درايف أولاً.');
+      }
+    } else if (data.startsWith('set_folder_') && chatId) {
+      const folderId = data.slice('set_folder_'.length);
+      const user = await getUserByTelegramChatId(chatId);
+      if (user && user.driveLinked) {
+        let folderName = user.settings.defaultFolderName;
+        try {
+          const folders = await listDriveFolders(user.uid);
+          const match = folders.find((f) => f.id === folderId);
+          if (match) folderName = match.name;
+        } catch {}
+        const nextSettings = {
+          ...user.settings,
+          defaultFolderId: folderId,
+          defaultFolderName: folderName,
+        };
+        await updateUserFields(user.uid, { settings: nextSettings });
+        user.settings = nextSettings;
+        const view = buildSettingsMessage(user, chatId, cq.from?.username || user.telegramUsername);
+        const msgId = Number(cq.message?.message_id || 0);
+        if (msgId) {
+          await editBotText(chatId, msgId, `تم تعيين المجلد: ${folderName}\n\n${view.text}`, view.replyMarkup);
+        } else {
+          await sendBotText(chatId, `تم تعيين المجلد: ${folderName}\n\n${view.text}`, view.replyMarkup);
         }
       }
     }

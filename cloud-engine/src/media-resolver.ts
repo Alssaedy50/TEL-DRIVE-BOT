@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
+import { getYoutubeCookiesFromConfig } from './firestore.js';
 import { MediaFormatOption, MediaInspectResult, MediaQuality } from './types.js';
 
 const execFileAsync = promisify(execFile);
@@ -245,7 +246,10 @@ export async function downloadMediaToTemp(opts: {
   const isYoutube = /youtu\.?be/i.test(opts.url);
 
   let cookiesPath: string | null = null;
-  const rawCookies = (process.env.YOUTUBE_COOKIES || '').trim();
+  let rawCookies = (process.env.YOUTUBE_COOKIES || '').trim();
+  if (isYoutube && !rawCookies) {
+    rawCookies = (await getYoutubeCookiesFromConfig()) || '';
+  }
   if (isYoutube && rawCookies) {
     try {
       const decoded = rawCookies.includes('youtube.com')
@@ -260,7 +264,7 @@ export async function downloadMediaToTemp(opts: {
     }
   }
 
-  const buildArgs = (clientProfile: string, relaxedFormat: boolean): string[] => {
+  const buildArgs = (clientProfile: string, relaxedFormat: boolean, useCookies: boolean): string[] => {
     const a = [
       '--no-playlist',
       '--no-warnings',
@@ -271,7 +275,7 @@ export async function downloadMediaToTemp(opts: {
       '-o',
       outTemplate,
     ];
-    if (cookiesPath) {
+    if (useCookies && cookiesPath) {
       a.push('--cookies', cookiesPath);
     }
     if (isYoutube && clientProfile) {
@@ -323,11 +327,19 @@ export async function downloadMediaToTemp(opts: {
 
   const attempts = isYoutube
     ? [
-        buildArgs('android_vr,tv_embedded', false),
-        buildArgs('tv,mweb,ios', false),
-        buildArgs('android_vr', true),
+        // Layer 1: Automatic PO Token / clean clients WITHOUT cookies first (preserves cookie health)
+        buildArgs('mweb,web,android_vr', false, false),
+        buildArgs('tv_embedded,android_vr', false, false),
+        // Layer 2: Stored Admin cookies fallback (from App/Firestore or GitHub Secret)
+        ...(cookiesPath
+          ? [
+              buildArgs('web,mweb,tv', false, true),
+              buildArgs('android_vr', true, true),
+            ]
+          : []),
+        buildArgs('android_vr', true, false),
       ]
-    : [buildArgs('', false), buildArgs('', true)];
+    : [buildArgs('', false, false), buildArgs('', true, false)];
 
   try {
     let lastErr: unknown = null;
