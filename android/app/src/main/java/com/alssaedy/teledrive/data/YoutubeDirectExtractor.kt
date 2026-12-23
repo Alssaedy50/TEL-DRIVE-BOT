@@ -243,18 +243,28 @@ class YoutubeDirectExtractor {
                     )
                     .firstOrNull()
 
+                val audioCandidates = extractor.audioStreams.orEmpty()
+                    .filter { it.isUrl && !it.content.isNullOrBlank() }
+                    .sortedWith(
+                        compareByDescending<org.schabi.newpipe.extractor.stream.AudioStream> {
+                            (it.format?.mimeType ?: "").contains("mp4", ignoreCase = true)
+                        }.thenByDescending { it.averageBitrate }
+                    )
                 if (bestAudio != null) {
                     val ext = bestAudio.format?.suffix?.takeIf { it.isNotBlank() } ?: "m4a"
                     val mime = bestAudio.format?.mimeType?.takeIf { it.isNotBlank() } ?: "audio/mp4"
                     val est = bestAudio.itagItem?.contentLength?.takeIf { it > 0L }
                         ?: ((bestAudio.averageBitrate.toLong() * 1000L * durationSec) / 8L).coerceAtLeast(0L)
+                    val altAudio = audioCandidates.firstOrNull { it.content != bestAudio.content }?.content
+                        ?: extractor.videoStreams.orEmpty().firstOrNull { it.isUrl && !it.content.isNullOrBlank() }?.content
                     return@runCatching ExtractedYoutubeStream(
                         title = rawTitle,
                         directUrl = bestAudio.content,
                         fileName = "$cleanTitle.$ext",
                         mimeType = mime,
                         estimatedBytes = est,
-                        userAgent = OkHttpNewPipeDownloader.USER_AGENT
+                        userAgent = OkHttpNewPipeDownloader.USER_AGENT,
+                        fallbackUrl = altAudio
                     )
                 }
             }

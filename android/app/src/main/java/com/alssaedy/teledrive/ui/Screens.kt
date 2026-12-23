@@ -908,7 +908,7 @@ private fun JobRowCard(
                         Text(
                             buildString {
                                 append(ArabicText.destinationLabel(job.destination))
-                                if (!job.driveFolderName.isNullOrBlank()) {
+                                if (job.destination == "drive" && !job.driveFolderName.isNullOrBlank()) {
                                     append(" / ")
                                     append(job.driveFolderName)
                                 }

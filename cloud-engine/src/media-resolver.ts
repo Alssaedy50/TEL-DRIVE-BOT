@@ -318,17 +318,25 @@ export async function downloadMediaToTemp(opts: {
         stderr += d.toString();
       });
 
+      const attemptTimer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        reject(new Error('YT_DLP_ATTEMPT_TIMEOUT'));
+      }, 3 * 60 * 1000);
+
       const onAbort = () => {
-        child.kill('SIGTERM');
+        clearTimeout(attemptTimer);
+        try { child.kill('SIGTERM'); } catch {}
         reject(new Error(String(opts.signal.reason || 'CANCELLED_BY_USER')));
       };
       opts.signal.addEventListener('abort', onAbort, { once: true });
 
       child.on('error', (err) => {
+        clearTimeout(attemptTimer);
         opts.signal.removeEventListener('abort', onAbort);
         reject(err);
       });
       child.on('close', (code) => {
+        clearTimeout(attemptTimer);
         opts.signal.removeEventListener('abort', onAbort);
         if (code === 0) resolve();
         else reject(new Error(stderr.trim() || `YT_DLP_EXIT_${code}`));

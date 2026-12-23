@@ -68,7 +68,12 @@ class LocalDownloadWorker(
                 res
             }
         } else {
-            downloadSingleStream(url, fileName, mimeType, expectedBytes, authToken, userAgent)
+            val res = downloadSingleStream(url, fileName, mimeType, expectedBytes, authToken, userAgent)
+            if (res is Result.Failure && !fallbackUrl.isNullOrBlank() && !isStopped) {
+                downloadSingleStream(fallbackUrl, fileName, mimeType, expectedBytes, null, userAgent)
+            } else {
+                res
+            }
         }
     }
 

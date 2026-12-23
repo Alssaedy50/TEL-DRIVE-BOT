@@ -26,7 +26,7 @@ jobs:
   cloud-worker:
     name: Process Cloud Transfers
     runs-on: ubuntu-latest
-    timeout-minutes: 340
+    timeout-minutes: 45
     steps:
       - name: Check required secrets
         id: secrets_check

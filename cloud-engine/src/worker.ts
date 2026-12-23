@@ -98,6 +98,12 @@ async function runJobWithCancelWatcher(job: TransferJob): Promise<void> {
   const controller = new AbortController();
   activeControllers.set(job.id, controller);
 
+  const jobTimeout = setTimeout(() => {
+    console.warn(`[Worker] Hard timeout (15m) hit for job ${job.id}, aborting.`);
+    controller.abort(new Error('JOB_TIMEOUT'));
+  }, 15 * 60 * 1000);
+  jobTimeout.unref?.();
+
   const watcher = setInterval(async () => {
     try {
       const fresh = await getJobById(job.id);
@@ -117,6 +123,7 @@ async function runJobWithCancelWatcher(job: TransferJob): Promise<void> {
   } catch (err) {
     console.error(`[Worker] Error on job ${job.id}:`, (err as Error).message);
   } finally {
+    clearTimeout(jobTimeout);
     clearInterval(watcher);
     activeControllers.delete(job.id);
   }
