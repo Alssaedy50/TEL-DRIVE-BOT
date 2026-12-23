@@ -83,6 +83,7 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
           TOKEN_ENCRYPTION_KEY: ${{ secrets.TOKEN_ENCRYPTION_KEY }}
+          YOUTUBE_COOKIES: ${{ secrets.YOUTUBE_COOKIES }}
           TELEGRAM_WEBHOOK_MODE: ${{ secrets.TELEGRAM_WEBHOOK_MODE || '' }}
           WORKER_JOB_ID: ${{ inputs.job_id || '' }}
           WORKER_TELEGRAM_UPDATE: ${{ inputs.telegram_update || '' }}

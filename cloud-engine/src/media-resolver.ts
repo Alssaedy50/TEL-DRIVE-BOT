@@ -90,6 +90,147 @@ export async function inspectMediaUrl(url: string): Promise<MediaInspectResult> 
  * Downloads media using yt-dlp with fast stream-copy muxing (no CPU-heavy re-encoding).
  * Always cleans up temp directory on cancellation or error.
  */
+function extractYoutubeVideoId(url: string): string | null {
+  const m =
+    url.match(/(?:youtube\.com\/watch\?[^#]*v=|youtu\.be\/|youtube\.com\/shorts\/|youtube\.com\/embed\/)([A-Za-z0-9_-]{11})/) ||
+    null;
+  return m ? m[1] : null;
+}
+
+async function downloadViaCloudFallback(opts: {
+  url: string;
+  quality: MediaQuality;
+  tempDir: string;
+  signal: AbortSignal;
+}): Promise<{ filePath: string; fileName: string; mimeType: string; sizeBytes: number } | null> {
+  const videoId = extractYoutubeVideoId(opts.url);
+  if (!videoId) return null;
+
+  const isAudio = opts.quality === 'audio';
+  const maxHeight = opts.quality === 'best' ? 1080 : Number(opts.quality) || 720;
+
+  const pipedInstances = [
+    'https://pipedapi.kavin.rocks',
+    'https://pipedapi.adminforge.de',
+    'https://api.piped.private.coffee',
+    'https://pipedapi.r4fo.com',
+  ];
+
+  let streamUrl = '';
+  let title = `youtube_${videoId}`;
+
+  for (const base of pipedInstances) {
+    if (opts.signal.aborted) throw new Error(String(opts.signal.reason || 'CANCELLED_BY_USER'));
+    try {
+      const res = await fetch(`${base}/streams/${videoId}`, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.any([opts.signal, AbortSignal.timeout(12_000)]),
+      });
+      if (!res.ok) continue;
+      const data = (await res.json()) as any;
+      if (data.title) title = String(data.title);
+      if (isAudio) {
+        const audios: any[] = Array.isArray(data.audioStreams) ? data.audioStreams : [];
+        const pick =
+          audios.find((a) => String(a.mimeType || '').includes('mp4') && a.url) ||
+          audios.find((a) => a.url);
+        if (pick?.url) {
+          streamUrl = String(pick.url);
+          break;
+        }
+      } else {
+        const videos: any[] = Array.isArray(data.videoStreams) ? data.videoStreams : [];
+        const muxed = videos
+          .filter((v) => !v.videoOnly && v.url)
+          .sort((a, b) => Number(b.height || 0) - Number(a.height || 0));
+        const pick = muxed.find((v) => Number(v.height || 0) <= maxHeight) || muxed[0];
+        if (pick?.url) {
+          streamUrl = String(pick.url);
+          break;
+        }
+      }
+    } catch {
+      // Try next instance
+    }
+  }
+
+  if (!streamUrl) {
+    const invidiousInstances = [
+      'https://inv.nadeko.net',
+      'https://invidious.nerdvpn.de',
+      'https://yewtu.be',
+    ];
+    for (const base of invidiousInstances) {
+      if (opts.signal.aborted) throw new Error(String(opts.signal.reason || 'CANCELLED_BY_USER'));
+      try {
+        const res = await fetch(`${base}/api/v1/videos/${videoId}`, {
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          signal: AbortSignal.any([opts.signal, AbortSignal.timeout(12_000)]),
+        });
+        if (!res.ok) continue;
+        const data = (await res.json()) as any;
+        if (data.title) title = String(data.title);
+        if (isAudio) {
+          const adaptive: any[] = Array.isArray(data.adaptiveFormats) ? data.adaptiveFormats : [];
+          const pick = adaptive.find((f) => String(f.type || '').startsWith('audio/mp4') && f.url);
+          if (pick?.url) {
+            streamUrl = String(pick.url);
+            break;
+          }
+        } else {
+          const formats: any[] = Array.isArray(data.formatStreams) ? data.formatStreams : [];
+          const pick =
+            formats
+              .filter((f) => f.url)
+              .sort((a, b) => Number(b.resolution || 0) - Number(a.resolution || 0))[0] || null;
+          if (pick?.url) {
+            streamUrl = String(pick.url);
+            break;
+          }
+        }
+      } catch {
+        // Try next instance
+      }
+    }
+  }
+
+  if (!streamUrl) return null;
+
+  const ext = isAudio ? 'm4a' : 'mp4';
+  const safeTitle = title.replace(/[\\/:*?"<>|]/g, '_').trim().slice(0, 80) || `youtube_${videoId}`;
+  const fileName = `${safeTitle}.${ext}`;
+  const filePath = path.join(opts.tempDir, fileName);
+
+  const dlRes = await fetch(streamUrl, {
+    headers: { 'User-Agent': 'Mozilla/5.0' },
+    signal: opts.signal,
+  });
+  if (!dlRes.ok || !dlRes.body) return null;
+
+  const out = fs.createWriteStream(filePath);
+  const reader = dlRes.body.getReader();
+  try {
+    while (true) {
+      if (opts.signal.aborted) throw new Error(String(opts.signal.reason || 'CANCELLED_BY_USER'));
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) out.write(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+    await new Promise<void>((resolve) => out.end(resolve));
+  }
+
+  const stat = fs.statSync(filePath);
+  if (stat.size < 1024) return null;
+  return {
+    filePath,
+    fileName,
+    mimeType: isAudio ? 'audio/mp4' : 'video/mp4',
+    sizeBytes: stat.size,
+  };
+}
+
 export async function downloadMediaToTemp(opts: {
   url: string;
   quality: MediaQuality;
@@ -103,6 +244,22 @@ export async function downloadMediaToTemp(opts: {
   const outTemplate = path.join(tempDir, '%(title).80s.%(ext)s');
   const isYoutube = /youtu\.?be/i.test(opts.url);
 
+  let cookiesPath: string | null = null;
+  const rawCookies = (process.env.YOUTUBE_COOKIES || '').trim();
+  if (isYoutube && rawCookies) {
+    try {
+      const decoded = rawCookies.includes('youtube.com')
+        ? rawCookies
+        : Buffer.from(rawCookies, 'base64').toString('utf8');
+      if (decoded.includes('youtube.com')) {
+        cookiesPath = path.join(tempDir, 'cookies.txt');
+        fs.writeFileSync(cookiesPath, decoded, 'utf8');
+      }
+    } catch {
+      cookiesPath = null;
+    }
+  }
+
   const buildArgs = (clientProfile: string, relaxedFormat: boolean): string[] => {
     const a = [
       '--no-playlist',
@@ -114,6 +271,9 @@ export async function downloadMediaToTemp(opts: {
       '-o',
       outTemplate,
     ];
+    if (cookiesPath) {
+      a.push('--cookies', cookiesPath);
+    }
     if (isYoutube && clientProfile) {
       a.push('--extractor-args', `youtube:player_client=${clientProfile}`);
     }
@@ -182,9 +342,21 @@ export async function downloadMediaToTemp(opts: {
         console.warn('[yt-dlp] Attempt failed, trying fallback:', String((err as Error)?.message || err).slice(0, 220));
       }
     }
+    if (lastErr && isYoutube) {
+      console.warn('[yt-dlp] All direct attempts failed; trying cloud Piped/Invidious fallback...');
+      const fb = await downloadViaCloudFallback({
+        url: opts.url,
+        quality: opts.quality,
+        tempDir,
+        signal: opts.signal,
+      });
+      if (fb) {
+        return { ...fb, cleanup };
+      }
+    }
     if (lastErr) throw lastErr;
 
-    const files = fs.readdirSync(tempDir).filter((f) => !f.endsWith('.part'));
+    const files = fs.readdirSync(tempDir).filter((f) => !f.endsWith('.part') && f !== 'cookies.txt');
     if (files.length === 0) {
       throw new Error('MEDIA_OUTPUT_NOT_FOUND');
     }

@@ -325,22 +325,51 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
         await saveJob(job);
       }
 
-      const useBotApiFallback =
-        Boolean(job.telegramFileId) &&
-        initialOffset === 0 &&
-        job.totalBytes > 0 &&
-        job.totalBytes <= CONFIG.botApiMaxDownloadBytes;
-      const sourceStream = useBotApiFallback
-        ? streamTelegramFileViaBotApi(job.telegramFileId!, signal)
-        : streamTelegramFileViaMtproto(job, initialOffset, signal);
-      const uploaded = await streamChunksToDrive({
-        job,
-        sessionUri,
-        chunkSource: sourceStream,
-        initialOffset,
-        signal,
-        onProgress: (b, s) => reportProgress(b, s, folder.name),
-      });
+      let uploaded: { id: string; webViewLink?: string } | null = null;
+      let streamErr: unknown = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const useBotApiFallback =
+            Boolean(job.telegramFileId) &&
+            initialOffset === 0 &&
+            job.totalBytes > 0 &&
+            job.totalBytes <= CONFIG.botApiMaxDownloadBytes;
+          const sourceStream = useBotApiFallback
+            ? streamTelegramFileViaBotApi(job.telegramFileId!, signal)
+            : streamTelegramFileViaMtproto(job, initialOffset, signal);
+          uploaded = await streamChunksToDrive({
+            job,
+            sessionUri,
+            chunkSource: sourceStream,
+            initialOffset,
+            signal,
+            onProgress: (b, s) => reportProgress(b, s, folder.name),
+          });
+          streamErr = null;
+          break;
+        } catch (err) {
+          const msg = String((err as any)?.message || err || '');
+          if (signal.aborted || msg.includes('PAUSED_BY_USER') || msg.includes('CANCELLED_BY_USER')) {
+            throw err;
+          }
+          streamErr = err;
+          console.warn(`[Job] Telegram->Drive attempt ${attempt}/3 failed for ${job.fileName}:`, msg.slice(0, 220));
+          if (attempt < 3) {
+            await new Promise((r) => setTimeout(r, attempt * 2500));
+            sessionUri = await createResumableUploadSession(
+              user.uid,
+              job.fileName,
+              job.mimeType,
+              folder.id,
+              job.totalBytes,
+              signal
+            );
+            initialOffset = 0;
+            job.driveResumableUri = sessionUri;
+          }
+        }
+      }
+      if (streamErr || !uploaded) throw streamErr || new Error('UPLOAD_FAILED');
 
       job.status = 'completed';
       job.bytesTransferred = job.totalBytes || job.bytesTransferred;

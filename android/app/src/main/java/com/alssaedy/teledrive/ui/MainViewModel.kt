@@ -52,6 +52,7 @@ data class MainUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val api = EngineApiClient(application)
+    private val youtubeExtractor = YoutubeDirectExtractor()
     private val isFirebaseReady: Boolean = runCatching {
         FirebaseApp.getApps(application).isNotEmpty()
     }.getOrDefault(false)
@@ -247,6 +248,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return@launch
         }
         _state.update { it.copy(isBusy = true) }
+        val localYt = if (youtubeExtractor.extractVideoId(url) != null) {
+            runCatching { youtubeExtractor.inspect(url) }.getOrNull()
+        } else null
+        if (localYt != null) {
+            _state.update { it.copy(isBusy = false, inspectResult = localYt) }
+            return@launch
+        }
         runCatching { api.inspectMedia(url) }
             .onSuccess { res ->
                 _state.update { it.copy(isBusy = false, inspectResult = res) }
@@ -266,10 +274,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val isDirectFileUrl = Regex("\\.(mp4|mp3|m4a|pdf|zip|rar|apk|jpg|jpeg|png|webp)(\\?.*)?$", RegexOption.IGNORE_CASE).containsMatchIn(url)
-        if (s.selectedDestination == "phone" && isDirectFileUrl) {
-            enqueuePhoneDownload(url, s.inspectResult?.title ?: "ملف وسائط", s.selectedQuality, null)
-            _state.update { it.copy(messageAr = "بدأ الحفظ على الهاتف.", inputUrl = "", inspectResult = null) }
-            return@launch
+        if (s.selectedDestination == "phone") {
+            if (isDirectFileUrl) {
+                enqueuePhoneDownload(url, s.inspectResult?.title ?: "ملف وسائط", s.selectedQuality, null)
+                _state.update { it.copy(messageAr = "بدأ الحفظ على الهاتف في مجلد Downloads/ناقل.", inputUrl = "", inspectResult = null) }
+                return@launch
+            }
+            if (youtubeExtractor.extractVideoId(url) != null) {
+                _state.update { it.copy(isBusy = true) }
+                val stream = runCatching { youtubeExtractor.extractDirectStream(url, s.selectedQuality) }.getOrNull()
+                if (stream != null) {
+                    enqueuePhoneDownload(stream.directUrl, stream.fileName, s.selectedQuality, null)
+                    _state.update {
+                        it.copy(
+                            isBusy = false,
+                            inputUrl = "",
+                            inspectResult = null,
+                            messageAr = "بدأ التنزيل المباشر إلى الهاتف: ${stream.fileName}"
+                        )
+                    }
+                    return@launch
+                }
+                _state.update { it.copy(isBusy = false) }
+            }
         }
 
         _state.update { it.copy(isBusy = true) }
