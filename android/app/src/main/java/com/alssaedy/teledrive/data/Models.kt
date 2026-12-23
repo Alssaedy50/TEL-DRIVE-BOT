@@ -26,6 +26,15 @@ data class DriveFolder(
     val name: String
 )
 
+data class DriveFileItem(
+    val id: String,
+    val name: String,
+    val mimeType: String = "application/octet-stream",
+    val size: Long = 0L,
+    val modifiedTime: String = "",
+    val isFolder: Boolean = false
+)
+
 data class MediaFormatOption(
     val id: String,
     val labelAr: String,
@@ -39,7 +48,9 @@ data class MediaInspectResult(
     val title: String,
     val platformAr: String,
     val durationSec: Int,
-    val formats: List<MediaFormatOption>
+    val formats: List<MediaFormatOption>,
+    val author: String = "",
+    val isDirectFile: Boolean = false
 )
 
 data class TransferJob(
@@ -54,13 +65,25 @@ data class TransferJob(
     val queuePosition: Int = 0,
     val driveFolderName: String? = null,
     val errorMessageAr: String? = null,
-    val createdAt: Long = 0L
+    val createdAt: Long = 0L,
+    val isLocal: Boolean = false,
+    val explicitPercent: Int? = null
 ) {
     val progressFraction: Float
-        get() = if (totalBytes > 0L) (bytesTransferred.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+        get() = when {
+            status == "completed" -> 1f
+            explicitPercent != null -> (explicitPercent.coerceIn(0, 100) / 100f)
+            totalBytes > 0L -> (bytesTransferred.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+            else -> 0f
+        }
 
     val progressPercent: Int
-        get() = (progressFraction * 100f).toInt()
+        get() = when {
+            status == "completed" -> 100
+            explicitPercent != null -> explicitPercent.coerceIn(0, 100)
+            totalBytes > 0L -> ((bytesTransferred * 100L) / totalBytes).toInt().coerceIn(0, 100)
+            else -> 0
+        }
 }
 
 data class AllowedMember(

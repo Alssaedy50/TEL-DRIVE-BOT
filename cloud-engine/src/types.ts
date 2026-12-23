@@ -1,5 +1,5 @@
 export type JobDestination = 'drive' | 'telegram';
-export type JobSource = 'telegram_file' | 'media_url';
+export type JobSource = 'telegram_file' | 'media_url' | 'drive_file';
 export type JobStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 export type MediaQuality = 'best' | '1080' | '720' | '480' | '360' | 'audio';
 

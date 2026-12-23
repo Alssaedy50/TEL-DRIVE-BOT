@@ -13,6 +13,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 class ApiException(val messageAr: String) : Exception(messageAr)
@@ -209,6 +210,36 @@ class EngineApiClient(context: Context? = null) {
         }
     }
 
+    suspend fun listDriveFiles(folderId: String): List<DriveFileItem> {
+        val encoded = URLEncoder.encode(folderId, "UTF-8")
+        val j = requestJson("GET", "/api/drive/files?folderId=$encoded")
+        val arr = j.optJSONArray("files") ?: JSONArray()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    DriveFileItem(
+                        id = o.optString("id"),
+                        name = o.optString("name", "ملف"),
+                        mimeType = o.optString("mimeType", "application/octet-stream"),
+                        size = o.optLong("size", 0L),
+                        modifiedTime = o.optString("modifiedTime", ""),
+                        isFolder = o.optBoolean("isFolder", false)
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun sendDriveFileToTelegram(file: DriveFileItem) {
+        val encoded = URLEncoder.encode(file.id, "UTF-8")
+        val body = JSONObject()
+            .put("fileName", file.name)
+            .put("mimeType", file.mimeType)
+            .put("size", file.size)
+        requestJson("POST", "/api/drive/files/$encoded/send-telegram", body)
+    }
+
     suspend fun createDriveFolder(name: String): DriveFolder {
         val j = requestJson("POST", "/api/drive/folders", JSONObject().put("name", name))
         val f = j.getJSONObject("folder")
@@ -237,7 +268,9 @@ class EngineApiClient(context: Context? = null) {
             title = j.optString("title", "ملف وسائط"),
             platformAr = j.optString("platformAr", "رابط"),
             durationSec = j.optInt("durationSec", 0),
-            formats = formats
+            formats = formats,
+            author = j.optString("author", ""),
+            isDirectFile = j.optBoolean("isDirectFile", false)
         )
     }
 
@@ -292,7 +325,7 @@ class EngineApiClient(context: Context? = null) {
     }
 
     suspend fun removeMember(email: String) {
-        val encoded = java.net.URLEncoder.encode(email, "UTF-8")
+        val encoded = URLEncoder.encode(email, "UTF-8")
         requestJson("DELETE", "/api/admin/members/$encoded")
     }
 

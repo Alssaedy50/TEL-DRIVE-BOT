@@ -9,24 +9,29 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-val BrandBlue = Color(0xFF3B82F6)
-val BrandTeal = Color(0xFF14B8A6)
-val SurfaceDark = Color(0xFF0B1220)
-val CardDark = Color(0xFF131D31)
-val CardBorder = Color(0xFF1E2D4A)
+val BrandBlue = Color(0xFF38BDF8)
+val BrandTeal = Color(0xFF2DD4BF)
+val AccentPillBg = Color(0xFF0E3446)
+val AccentPillBorder = Color(0xFF1F5D78)
+val SurfaceDark = Color(0xFF0C1016)
+val CardDark = Color(0xFF131922)
+val CardElevated = Color(0xFF1A222E)
+val CardBorder = Color(0xFF232C3B)
 val TextPrimary = Color(0xFFF1F5F9)
-val TextMuted = Color(0xFF94A3B8)
+val TextSecondary = Color(0xFFCBD5E1)
+val TextMuted = Color(0xFF8B99AE)
 val StatusGreen = Color(0xFF22C55E)
 val StatusAmber = Color(0xFFF59E0B)
-val StatusRed = Color(0xFFEF4444)
+val StatusRed = Color(0xFFF87171)
 
 private val AppColorScheme = darkColorScheme(
     primary = BrandBlue,
     secondary = BrandTeal,
     background = SurfaceDark,
     surface = CardDark,
-    onPrimary = Color.White,
-    onSecondary = Color.White,
+    surfaceVariant = CardElevated,
+    onPrimary = Color(0xFF06131D),
+    onSecondary = Color(0xFF06131D),
     onBackground = TextPrimary,
     onSurface = TextPrimary,
     onSurfaceVariant = TextMuted,
@@ -34,10 +39,10 @@ private val AppColorScheme = darkColorScheme(
     error = StatusRed
 )
 
-private val CompactTypography = Typography(
-    titleLarge = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextPrimary),
+private val RefinedTypography = Typography(
+    titleLarge = TextStyle(fontSize = 19.sp, fontWeight = FontWeight.Bold, color = TextPrimary),
     titleMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary),
-    bodyMedium = TextStyle(fontSize = 13.sp, color = TextPrimary),
+    bodyMedium = TextStyle(fontSize = 13.5.sp, color = TextPrimary),
     bodySmall = TextStyle(fontSize = 12.sp, color = TextMuted),
     labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium)
 )
@@ -46,7 +51,7 @@ private val CompactTypography = Typography(
 fun TeleDriveTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = AppColorScheme,
-        typography = CompactTypography,
+        typography = RefinedTypography,
         content = content
     )
 }

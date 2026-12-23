@@ -1025,6 +1025,106 @@ export default {
           return jsonResp({ folder: { id: folder.id, name: folder.name } });
         }
 
+        // GET /api/drive/files?folderId=...
+        if (request.method === 'GET' && path === '/api/drive/files') {
+          const folderId = (url.searchParams.get('folderId') || 'root').trim();
+          const accessToken = await getValidDriveAccessToken(user, env);
+          const safeId = folderId.replace(/'/g, "\\'");
+          const q = encodeURIComponent(`'${safeId}' in parents and trashed=false`);
+          const res = await fetch(
+            `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType,size,modifiedTime)&orderBy=folder,modifiedTime%20desc&pageSize=100`,
+            { headers: { Authorization: `Bearer ${accessToken}` } }
+          );
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) return jsonResp({ errorAr: 'تعذّر قراءة ملفات هذا المجلد.' }, 502);
+          const files = (data.files || []).map((f) => ({
+            id: String(f.id || ''),
+            name: String(f.name || 'ملف'),
+            mimeType: String(f.mimeType || 'application/octet-stream'),
+            size: Number(f.size || 0),
+            modifiedTime: String(f.modifiedTime || ''),
+            isFolder: f.mimeType === 'application/vnd.google-apps.folder',
+          }));
+          return jsonResp({ files });
+        }
+
+        // GET /api/drive/files/:fileId/download
+        const dlDriveMatch = path.match(/^\/api\/drive\/files\/([^/]+)\/download$/);
+        if (request.method === 'GET' && dlDriveMatch) {
+          const fileId = decodeURIComponent(dlDriveMatch[1]);
+          const accessToken = await getValidDriveAccessToken(user, env);
+          const metaRes = await fetch(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=name,mimeType,size`,
+            { headers: { Authorization: `Bearer ${accessToken}` } }
+          );
+          const meta = metaRes.ok ? await metaRes.json().catch(() => ({})) : {};
+          const driveRes = await fetch(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+            { headers: { Authorization: `Bearer ${accessToken}` } }
+          );
+          if (!driveRes.ok || !driveRes.body) {
+            return jsonResp({ errorAr: 'تعذّر تنزيل الملف من درايف.' }, 502);
+          }
+          const headers = new Headers();
+          headers.set('Content-Type', meta.mimeType || driveRes.headers.get('Content-Type') || 'application/octet-stream');
+          const contentLen = driveRes.headers.get('Content-Length') || (meta.size ? String(meta.size) : '');
+          if (contentLen) headers.set('Content-Length', contentLen);
+          const dlName = encodeURIComponent(String(meta.name || 'file'));
+          headers.set('Content-Disposition', `attachment; filename*=UTF-8''${dlName}`);
+          return new Response(driveRes.body, { status: 200, headers });
+        }
+
+        // POST /api/drive/files/:fileId/send-telegram
+        const sendTgMatch = path.match(/^\/api\/drive\/files\/([^/]+)\/send-telegram$/);
+        if (request.method === 'POST' && sendTgMatch) {
+          if (!user.telegramChatId) {
+            return jsonResp({ errorAr: 'اربط حساب تليجرام أولاً من الإعدادات أو البوت.' }, 400);
+          }
+          const fileId = decodeURIComponent(sendTgMatch[1]);
+          const body = await request.json().catch(() => ({}));
+          let fileName = String(body.fileName || '').trim();
+          let mimeType = String(body.mimeType || 'application/octet-stream').trim();
+          let totalBytes = Number(body.size || 0);
+          if (!fileName || !totalBytes) {
+            const accessToken = await getValidDriveAccessToken(user, env);
+            const metaRes = await fetch(
+              `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=name,mimeType,size`,
+              { headers: { Authorization: `Bearer ${accessToken}` } }
+            );
+            if (metaRes.ok) {
+              const meta = await metaRes.json().catch(() => ({}));
+              if (!fileName && meta.name) fileName = String(meta.name);
+              if (meta.mimeType) mimeType = String(meta.mimeType);
+              if (!totalBytes && meta.size) totalBytes = Number(meta.size);
+            }
+          }
+          if (!fileName) fileName = 'ملف من درايف';
+          const now = Date.now();
+          const jobId = `job_${now}_${Math.random().toString(36).slice(2, 8)}`;
+          const job = {
+            id: jobId,
+            uid: user.uid,
+            source: 'drive_file',
+            destination: 'telegram',
+            lane: totalBytes > 50 * 1024 * 1024 ? 'heavy' : 'light',
+            status: 'queued',
+            fileName,
+            mimeType,
+            totalBytes,
+            bytesTransferred: 0,
+            speedBps: 0,
+            queuePosition: 1,
+            telegramChatId: user.telegramChatId,
+            driveFileId: fileId,
+            errorMessageAr: null,
+            createdAt: now,
+            updatedAt: now,
+          };
+          await fsSet(env, `jobs/${jobId}`, job, false);
+          await triggerCloudWorker(env, 'drive-to-telegram');
+          return jsonResp({ ok: true, jobId });
+        }
+
         // POST /api/media/inspect
         if (request.method === 'POST' && path === '/api/media/inspect') {
           const body = await request.json().catch(() => ({}));
@@ -1033,7 +1133,9 @@ export default {
             return jsonResp({ errorAr: 'يرجى إدخال رابط صحيح.' }, 400);
           }
           const platformAr = detectPlatformAr(mediaUrl);
-          let title = `فيديو من ${platformAr}`;
+          let title = `ملف من ${platformAr}`;
+          let author = '';
+          let isDirectFile = false;
           try {
             if (platformAr === 'يوتيوب') {
               const r = await fetch(
@@ -1042,20 +1144,44 @@ export default {
               if (r.ok) {
                 const j = await r.json();
                 if (j.title) title = String(j.title);
+                if (j.author_name) author = String(j.author_name);
+              }
+            } else {
+              const headRes = await fetch(mediaUrl, { method: 'HEAD', redirect: 'follow' });
+              const ctype = (headRes.headers.get('content-type') || '').toLowerCase();
+              const clen = Number(headRes.headers.get('content-length') || 0);
+              if (headRes.ok && ctype && !ctype.includes('text/html')) {
+                isDirectFile = true;
+                const urlObj = new URL(mediaUrl);
+                const rawName = decodeURIComponent(urlObj.pathname.split('/').pop() || 'file');
+                const ext = rawName.includes('.') ? rawName.split('.').pop().toLowerCase() : 'bin';
+                title = rawName;
+                return jsonResp({
+                  title,
+                  author: urlObj.hostname,
+                  platformAr: 'رابط مباشر',
+                  durationSec: 0,
+                  isDirectFile: true,
+                  formats: [
+                    { id: 'direct', labelAr: `ملف مباشر (${ext.toUpperCase()})`, quality: 'best', ext, estimatedBytes: clen, isAudioOnly: ctype.startsWith('audio/') },
+                  ],
+                });
               }
             }
           } catch {
-            // Fallback title is fine
+            // Fallback metadata
           }
           return jsonResp({
             title,
+            author,
             platformAr,
             durationSec: 0,
+            isDirectFile,
             formats: [
               { id: 'best', labelAr: 'أفضل جودة متاحة', quality: 'best', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
               { id: '1080', labelAr: 'فيديو 1080p', quality: '1080', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
-              { id: '720', labelAr: 'فيديو 720p (موصى به)', quality: '720', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
-              { id: '480', labelAr: 'فيديو 480p (توفير)', quality: '480', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
+              { id: '720', labelAr: 'فيديو 720p', quality: '720', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
+              { id: '480', labelAr: 'فيديو 480p', quality: '480', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
               { id: 'audio', labelAr: 'صوت فقط (MP3)', quality: 'audio', ext: 'mp3', estimatedBytes: 0, isAudioOnly: true },
             ],
           });

@@ -134,7 +134,7 @@ class MainActivity : ComponentActivity() {
                                         onUrlChange = viewModel::setInputUrl,
                                         onDestinationChange = viewModel::setDestination,
                                         onQualityChange = viewModel::setQuality,
-                                        onInspect = viewModel::inspectUrl,
+                                        onInspect = { viewModel.inspectUrl(false) },
                                         onStart = viewModel::startTransfer
                                     )
                                     1 -> JobsScreen(
@@ -144,7 +144,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                     2 -> DriveFoldersScreen(
                                         state = state,
-                                        onRefresh = viewModel::loadFolders,
+                                        onRefresh = viewModel::refreshCurrentDriveFolder,
                                         onCreateFolder = viewModel::createFolder,
                                         onSelectDefault = { id, name ->
                                             viewModel.saveSettings(
@@ -154,6 +154,10 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             )
                                         },
+                                        onOpenFolder = viewModel::openDriveFolder,
+                                        onCloseFolder = viewModel::closeDriveFolder,
+                                        onDownloadFile = viewModel::downloadDriveFileToPhone,
+                                        onSendFileToTelegram = viewModel::sendDriveFileToTelegram,
                                         onLinkDrive = launchDriveAuthorization
                                     )
                                     3 -> SettingsScreen(

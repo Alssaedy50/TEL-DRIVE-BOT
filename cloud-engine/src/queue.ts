@@ -1,10 +1,13 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { AR, formatBytesAr, mapErrorToArabic } from './arabic-copy.js';
 import { CONFIG } from './config.js';
 import {
   createResumableUploadSession,
   findDuplicateInFolder,
+  getValidDriveAccessToken,
   queryResumableUploadOffset,
   resolveTargetFolder,
   streamChunksToDrive,
@@ -388,6 +391,65 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
       await sendPushNotification(user.fcmToken, 'اكتمل النقل إلى درايف', job.fileName, {
         jobId: job.id,
       });
+      return;
+    }
+
+    if (job.source === 'drive_file') {
+      if (!user.telegramChatId) throw new Error('TELEGRAM_NOT_LINKED');
+      if (!job.driveFileId) throw new Error('MISSING_DRIVE_FILE_ID');
+      const accessToken = await getValidDriveAccessToken(user.uid);
+      const res = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(job.driveFileId)}?alt=media`,
+        { headers: { Authorization: `Bearer ${accessToken}` }, signal }
+      );
+      if (!res.ok || !res.body) {
+        throw new Error(`DRIVE_DOWNLOAD_HTTP_${res.status}`);
+      }
+      const totalFromHeader = Number(res.headers.get('content-length') || 0);
+      if (totalFromHeader > 0) {
+        job.totalBytes = totalFromHeader;
+        await saveJob(job);
+      }
+      const safeName = (job.fileName || 'drive_file').replace(/[^a-zA-Z0-9._\u0600-\u06FF -]/g, '_');
+      const tmpPath = path.join(os.tmpdir(), `naqel_drive_${job.id}_${safeName}`);
+      const out = fs.createWriteStream(tmpPath);
+      const reader = res.body.getReader();
+      let copied = 0;
+      const started = Date.now();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            out.write(Buffer.from(value));
+            copied += value.byteLength;
+            const elapsedSec = Math.max(0.2, (Date.now() - started) / 1000);
+            await reportProgress(copied, Math.round(copied / elapsedSec), 'تليجرام');
+          }
+        }
+        await new Promise<void>((resolve, reject) => {
+          out.on('finish', resolve);
+          out.on('error', reject);
+          out.end();
+        });
+        if (!job.totalBytes && copied > 0) {
+          job.totalBytes = copied;
+        }
+        await sendLocalFileToTelegram(
+          user.telegramChatId,
+          tmpPath,
+          job.fileName || safeName,
+          `تم الإرسال من درايف: ${job.fileName || safeName}`
+        );
+        job.status = 'completed';
+        job.bytesTransferred = job.totalBytes || copied;
+        await saveJob(job);
+        await sendPushNotification(user.fcmToken, 'تم الإرسال إلى تليجرام', job.fileName, {
+          jobId: job.id,
+        });
+      } finally {
+        try { fs.unlinkSync(tmpPath); } catch {}
+      }
       return;
     }
 

@@ -8,6 +8,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLDecoder
 import java.util.concurrent.TimeUnit
 
 data class ExtractedYoutubeStream(
@@ -15,16 +16,19 @@ data class ExtractedYoutubeStream(
     val directUrl: String,
     val fileName: String,
     val mimeType: String,
-    val estimatedBytes: Long
+    val estimatedBytes: Long,
+    val userAgent: String
 )
 
 /**
- * Lightweight zero-dependency YouTube InnerTube extractor running directly on the user's phone
- * using their clean residential IP (bypasses datacenter bot blocks for "الهاتف" downloads).
+ * Zero-dependency YouTube InnerTube + Direct File inspector/extractor running on the user's phone
+ * using their residential IP (bypasses datacenter blocks for "الهاتف" downloads & real format inspection).
  */
 class YoutubeDirectExtractor {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
+        .followRedirects(true)
+        .followSslRedirects(true)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
@@ -36,11 +40,23 @@ class YoutubeDirectExtractor {
         return regex.find(url)?.groupValues?.getOrNull(1)
     }
 
-    private fun fetchPlayerJson(videoId: String): JSONObject? {
+    private fun fetchPlayerJson(videoId: String): Pair<JSONObject, String>? {
         val clients = listOf(
-            Triple("ANDROID_VR", "1.60.19", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"),
-            Triple("IOS", "19.29.1", "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"),
-            Triple("ANDROID", "19.29.37", "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip")
+            Triple(
+                "ANDROID_VR",
+                "1.60.19",
+                "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+            ),
+            Triple(
+                "IOS",
+                "19.45.4",
+                "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)"
+            ),
+            Triple(
+                "ANDROID",
+                "19.44.38",
+                "com.google.android.youtube/19.44.38 (Linux; U; Android 14) gzip"
+            )
         )
         for ((clientName, clientVersion, userAgent) in clients) {
             val payload = JSONObject().apply {
@@ -74,7 +90,7 @@ class YoutubeDirectExtractor {
                     val sd = obj.optJSONObject("streamingData")
                     val hasFormats = (sd?.optJSONArray("formats")?.length() ?: 0) > 0 ||
                         (sd?.optJSONArray("adaptiveFormats")?.length() ?: 0) > 0
-                    if (hasFormats) obj else null
+                    if (hasFormats) obj to userAgent else null
                 }
             }.getOrNull()
             if (result != null) return result
@@ -82,11 +98,61 @@ class YoutubeDirectExtractor {
         return null
     }
 
+    private fun estimateBytes(obj: JSONObject, durationSec: Int): Long {
+        val len = obj.optString("contentLength").toLongOrNull() ?: 0L
+        if (len > 0L) return len
+        val bitrate = obj.optLong("averageBitrate", 0L).takeIf { it > 0L }
+            ?: obj.optLong("bitrate", 0L)
+        if (bitrate > 0L && durationSec > 0) {
+            return (bitrate * durationSec.toLong()) / 8L
+        }
+        return 0L
+    }
+
+    suspend fun inspectDirectFile(url: String): MediaInspectResult? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36")
+                .head()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val ctype = (resp.header("Content-Type") ?: "").lowercase()
+                if (ctype.contains("text/html")) return@use null
+                val contentLength = resp.header("Content-Length")?.toLongOrNull() ?: 0L
+                val pathPart = url.substringBefore("?").substringAfterLast("/")
+                val decoded = runCatching { URLDecoder.decode(pathPart, "UTF-8") }.getOrDefault(pathPart)
+                val fileName = decoded.ifBlank { "ملف مباشر" }
+                val ext = fileName.substringAfterLast(".", "").lowercase().takeIf { it.length in 2..5 } ?: "bin"
+                val host = url.substringAfter("://").substringBefore("/")
+                MediaInspectResult(
+                    title = fileName,
+                    platformAr = "رابط مباشر",
+                    durationSec = 0,
+                    author = host,
+                    isDirectFile = true,
+                    formats = listOf(
+                        MediaFormatOption(
+                            id = "direct",
+                            labelAr = "ملف مباشر (${ext.uppercase()})",
+                            quality = "best",
+                            ext = ext,
+                            estimatedBytes = contentLength,
+                            isAudioOnly = ctype.startsWith("audio/")
+                        )
+                    )
+                )
+            }
+        }.getOrNull()
+    }
+
     suspend fun inspect(url: String): MediaInspectResult? = withContext(Dispatchers.IO) {
         val videoId = extractVideoId(url) ?: return@withContext null
-        val player = fetchPlayerJson(videoId) ?: return@withContext null
+        val (player, _) = fetchPlayerJson(videoId) ?: return@withContext null
         val details = player.optJSONObject("videoDetails")
         val title = details?.optString("title")?.takeIf { it.isNotBlank() } ?: "فيديو من يوتيوب"
+        val author = details?.optString("author")?.takeIf { it.isNotBlank() } ?: ""
         val durationSec = details?.optString("lengthSeconds")?.toIntOrNull() ?: 0
         val sd = player.optJSONObject("streamingData") ?: return@withContext null
 
@@ -96,6 +162,7 @@ class YoutubeDirectExtractor {
         val options = mutableListOf<MediaFormatOption>()
         val seenQualities = mutableSetOf<String>()
 
+        // 1. Progressive muxed video+audio formats (directly downloadable to phone!)
         for (i in 0 until formatsArr.length()) {
             val f = formatsArr.optJSONObject(i) ?: continue
             val direct = f.optString("url")
@@ -111,48 +178,96 @@ class YoutubeDirectExtractor {
                 options.add(
                     MediaFormatOption(
                         id = f.optInt("itag", 18).toString(),
-                        labelAr = "فيديو ${if (h > 0) "${h}p" else q}",
+                        labelAr = "فيديو ${if (h > 0) "${h}p" else "${q}p"}",
                         quality = q,
                         ext = "mp4",
-                        estimatedBytes = f.optString("contentLength").toLongOrNull() ?: 0L,
+                        estimatedBytes = estimateBytes(f, durationSec),
                         isAudioOnly = false
                     )
                 )
             }
         }
 
-        if (options.isEmpty()) {
-            options.add(
-                MediaFormatOption("best", "أفضل جودة متاحة", "best", "mp4", 0L, false)
-            )
-        }
-
+        // 2. Real audio-only M4A stream size from adaptiveFormats
         var bestAudioBytes = 0L
+        var bestAudioBitrate = -1
         for (i in 0 until adaptiveArr.length()) {
             val f = adaptiveArr.optJSONObject(i) ?: continue
             val mime = f.optString("mimeType")
             if (mime.startsWith("audio/mp4") && f.optString("url").isNotBlank()) {
-                val len = f.optString("contentLength").toLongOrNull() ?: 0L
-                if (len > bestAudioBytes) bestAudioBytes = len
+                val br = f.optInt("bitrate", 0)
+                if (br > bestAudioBitrate) {
+                    bestAudioBitrate = br
+                    bestAudioBytes = estimateBytes(f, durationSec)
+                }
             }
         }
-        options.add(
-            MediaFormatOption("audio", "صوت فقط (M4A)", "audio", "m4a", bestAudioBytes, true)
-        )
+
+        // 3. Also show adaptive higher resolutions (e.g. 1080p / 720p / 480p) with real combined size (video + audio)
+        val adaptiveByQuality = linkedMapOf<String, Pair<Int, Long>>()
+        for (i in 0 until adaptiveArr.length()) {
+            val f = adaptiveArr.optJSONObject(i) ?: continue
+            val mime = f.optString("mimeType")
+            if (!mime.startsWith("video/mp4")) continue
+            val h = f.optInt("height", 0)
+            if (h <= 0) continue
+            val q = when {
+                h >= 1080 -> "1080"
+                h >= 720 -> "720"
+                h >= 480 -> "480"
+                h >= 360 -> "360"
+                else -> continue
+            }
+            if (seenQualities.contains(q)) continue
+            val est = estimateBytes(f, durationSec) + bestAudioBytes
+            val existing = adaptiveByQuality[q]
+            if (existing == null || est > existing.second) {
+                adaptiveByQuality[q] = h to est
+            }
+        }
+        for ((q, pair) in adaptiveByQuality) {
+            if (seenQualities.add(q)) {
+                options.add(
+                    MediaFormatOption(
+                        id = "adaptive_$q",
+                        labelAr = "فيديو ${pair.first}p",
+                        quality = q,
+                        ext = "mp4",
+                        estimatedBytes = pair.second,
+                        isAudioOnly = false
+                    )
+                )
+            }
+        }
+
+        // Sort video formats descending by resolution
+        val qualityOrder = mapOf("1080" to 4, "720" to 3, "480" to 2, "360" to 1, "best" to 5)
+        options.sortByDescending { qualityOrder[it.quality] ?: 0 }
+
+        if (bestAudioBitrate >= 0) {
+            options.add(
+                MediaFormatOption("audio", "صوت فقط (M4A)", "audio", "m4a", bestAudioBytes, true)
+            )
+        }
+
+        if (options.isEmpty()) return@withContext null
 
         MediaInspectResult(
             title = title,
             platformAr = "يوتيوب",
             durationSec = durationSec,
-            formats = options
+            formats = options,
+            author = author,
+            isDirectFile = false
         )
     }
 
     suspend fun extractDirectStream(url: String, quality: String): ExtractedYoutubeStream? = withContext(Dispatchers.IO) {
         val videoId = extractVideoId(url) ?: return@withContext null
-        val player = fetchPlayerJson(videoId) ?: return@withContext null
+        val (player, matchedUa) = fetchPlayerJson(videoId) ?: return@withContext null
         val details = player.optJSONObject("videoDetails")
         val rawTitle = details?.optString("title")?.takeIf { it.isNotBlank() } ?: "youtube_$videoId"
+        val durationSec = details?.optString("lengthSeconds")?.toIntOrNull() ?: 0
         val cleanTitle = rawTitle.replace(Regex("[^\\p{L}\\p{N}\\s._-]"), "").trim().take(70).ifBlank { "youtube_$videoId" }
         val sd = player.optJSONObject("streamingData") ?: return@withContext null
 
@@ -170,7 +285,7 @@ class YoutubeDirectExtractor {
                     if (br > bestBitrate) {
                         bestBitrate = br
                         bestUrl = u
-                        bestBytes = f.optString("contentLength").toLongOrNull() ?: 0L
+                        bestBytes = estimateBytes(f, durationSec)
                     }
                 }
             }
@@ -180,7 +295,8 @@ class YoutubeDirectExtractor {
                     directUrl = bestUrl,
                     fileName = "$cleanTitle.m4a",
                     mimeType = "audio/mp4",
-                    estimatedBytes = bestBytes
+                    estimatedBytes = bestBytes,
+                    userAgent = matchedUa
                 )
             }
         }
@@ -200,7 +316,7 @@ class YoutubeDirectExtractor {
             val u = f.optString("url")
             if (u.isBlank()) continue
             val h = f.optInt("height", 360)
-            val bytes = f.optString("contentLength").toLongOrNull() ?: 0L
+            val bytes = estimateBytes(f, durationSec)
             candidates.add(Triple(h, u, bytes))
         }
         val sorted = candidates.sortedByDescending { it.first }
@@ -211,7 +327,8 @@ class YoutubeDirectExtractor {
                 directUrl = pick.second,
                 fileName = "$cleanTitle.mp4",
                 mimeType = "video/mp4",
-                estimatedBytes = pick.third
+                estimatedBytes = pick.third,
+                userAgent = matchedUa
             )
         }
         null

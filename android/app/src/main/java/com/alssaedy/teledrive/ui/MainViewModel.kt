@@ -5,38 +5,41 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.Data
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.alssaedy.teledrive.data.AccountProfile
 import com.alssaedy.teledrive.data.AllowedMember
 import com.alssaedy.teledrive.data.ApiException
+import com.alssaedy.teledrive.data.DriveFileItem
 import com.alssaedy.teledrive.data.DriveFolder
 import com.alssaedy.teledrive.data.EngineApiClient
-import com.alssaedy.teledrive.data.YoutubeDirectExtractor
 import com.alssaedy.teledrive.data.MediaInspectResult
 import com.alssaedy.teledrive.data.TransferJob
 import com.alssaedy.teledrive.data.UserSettings
+import com.alssaedy.teledrive.data.YoutubeDirectExtractor
 import com.alssaedy.teledrive.worker.LocalDownloadWorker
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.ListenerRegistration
-import com.google.firebase.firestore.Query
 import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import java.net.URLEncoder
+import java.util.UUID
 
 data class MainUiState(
     val isFirebaseConfigured: Boolean = false,
     val isSignedIn: Boolean = false,
     val isLoading: Boolean = false,
     val isBusy: Boolean = false,
+    val isInspecting: Boolean = false,
     val serverUrl: String = "",
     val serverOnline: Boolean = false,
     val messageAr: String? = null,
@@ -47,6 +50,9 @@ data class MainUiState(
     val inspectResult: MediaInspectResult? = null,
     val jobs: List<TransferJob> = emptyList(),
     val folders: List<DriveFolder> = emptyList(),
+    val currentDriveFolder: DriveFolder? = null,
+    val driveFiles: List<DriveFileItem> = emptyList(),
+    val isLoadingDriveFiles: Boolean = false,
     val members: List<AllowedMember> = emptyList(),
     val maxMembers: Int = 50
 )
@@ -54,15 +60,20 @@ data class MainUiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val api = EngineApiClient(application)
     private val youtubeExtractor = YoutubeDirectExtractor()
+    private val workManager = WorkManager.getInstance(application)
     private val isFirebaseReady: Boolean = runCatching {
         FirebaseApp.getApps(application).isNotEmpty()
     }.getOrDefault(false)
 
     private val auth: FirebaseAuth? = if (isFirebaseReady) runCatching { FirebaseAuth.getInstance() }.getOrNull() else null
-    private val firestore: FirebaseFirestore? = if (isFirebaseReady) runCatching { FirebaseFirestore.getInstance(FirebaseApp.getInstance(), "ai-studio-543979cc-8458-41d6-9f80-b26823ad9a3e") }.getOrNull() else null
-    private var jobsListener: ListenerRegistration? = null
     private var jobsPollingJob: Job? = null
+    private var autoInspectJob: Job? = null
     private val autoDownloadedPhoneJobs = mutableSetOf<String>()
+    private val hiddenLocalJobIds = mutableSetOf<String>()
+    private val localJobMeta = mutableMapOf<String, Pair<String, Long>>() // workId -> (fileName, createdAt)
+
+    private var cachedCloudJobs: List<TransferJob> = emptyList()
+    private var cachedLocalJobs: List<TransferJob> = emptyList()
 
     private val _state = MutableStateFlow(
         MainUiState(
@@ -76,11 +87,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         checkServerHealth()
+        observeLocalDownloads()
         if (auth?.currentUser != null) {
             refreshAccount()
             startJobsPolling()
             syncFcmToken()
         }
+    }
+
+    private fun observeLocalDownloads() {
+        viewModelScope.launch {
+            workManager.getWorkInfosByTagFlow(LocalDownloadWorker.TAG_LOCAL_DOWNLOAD)
+                .collectLatest { infos ->
+                    val mapped = infos.mapNotNull { info ->
+                        val idStr = info.id.toString()
+                        if (hiddenLocalJobIds.contains(idStr)) return@mapNotNull null
+                        val meta = localJobMeta[idStr]
+                        val prog = info.progress
+                        val out = info.outputData
+                        val name = prog.getString(LocalDownloadWorker.KEY_FILE_NAME)
+                            ?.takeIf { it.isNotBlank() }
+                            ?: out.getString(LocalDownloadWorker.KEY_FILE_NAME)?.takeIf { it.isNotBlank() }
+                            ?: meta?.first
+                            ?: "ملف على الهاتف"
+                        val created = meta?.second ?: System.currentTimeMillis()
+                        val status = when (info.state) {
+                            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> "queued"
+                            WorkInfo.State.RUNNING -> "running"
+                            WorkInfo.State.SUCCEEDED -> "completed"
+                            WorkInfo.State.FAILED -> "failed"
+                            WorkInfo.State.CANCELLED -> "cancelled"
+                        }
+                        val bytes = if (status == "completed") {
+                            out.getLong(LocalDownloadWorker.KEY_PROG_BYTES, 0L)
+                        } else {
+                            prog.getLong(LocalDownloadWorker.KEY_PROG_BYTES, 0L)
+                        }
+                        val total = if (status == "completed") {
+                            out.getLong(LocalDownloadWorker.KEY_PROG_TOTAL, bytes)
+                        } else {
+                            prog.getLong(LocalDownloadWorker.KEY_PROG_TOTAL, 0L)
+                        }
+                        val speed = if (status == "running") prog.getLong(LocalDownloadWorker.KEY_PROG_SPEED, 0L) else 0L
+                        val pct = when (status) {
+                            "completed" -> 100
+                            "running" -> prog.getInt(LocalDownloadWorker.KEY_PROG_PERCENT, 0)
+                            else -> 0
+                        }
+                        val errMsg = if (status == "failed") {
+                            out.getString(LocalDownloadWorker.KEY_ERROR) ?: "تعذّر حفظ الملف على الهاتف."
+                        } else null
+
+                        TransferJob(
+                            id = idStr,
+                            source = "phone_local",
+                            destination = "phone",
+                            status = status,
+                            fileName = name,
+                            totalBytes = total,
+                            bytesTransferred = bytes,
+                            speedBps = speed,
+                            driveFolderName = "Downloads/ناقل",
+                            errorMessageAr = errMsg,
+                            createdAt = created,
+                            isLocal = true,
+                            explicitPercent = pct
+                        )
+                    }.sortedByDescending { it.createdAt }
+                    cachedLocalJobs = mapped
+                    publishMergedJobs()
+                }
+        }
+    }
+
+    private fun publishMergedJobs() {
+        val merged = (cachedLocalJobs + cachedCloudJobs).sortedByDescending { it.createdAt }
+        _state.update { it.copy(jobs = merged) }
     }
 
     fun refreshOnResume() {
@@ -140,12 +222,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun signOut() {
-        jobsListener?.remove()
-        jobsListener = null
         jobsPollingJob?.cancel()
         jobsPollingJob = null
         api.clearCachedProfile()
         auth?.signOut()
+        cachedCloudJobs = emptyList()
         _state.value = MainUiState(
             isFirebaseConfigured = isFirebaseReady,
             isSignedIn = false,
@@ -163,7 +244,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setInputUrl(url: String) {
-        _state.update { it.copy(inputUrl = url, inspectResult = null) }
+        val trimmed = url.trim()
+        _state.update { it.copy(inputUrl = url, inspectResult = null, isInspecting = false) }
+        autoInspectJob?.cancel()
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            autoInspectJob = viewModelScope.launch {
+                delay(650L)
+                if (_state.value.inputUrl.trim() == trimmed && _state.value.inspectResult == null) {
+                    inspectUrl(silentOnFailure = true)
+                }
+            }
+        }
     }
 
     fun setDestination(dest: String) {
@@ -219,6 +310,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isBusy = false,
                         folders = emptyList(),
+                        currentDriveFolder = null,
+                        driveFiles = emptyList(),
                         profile = it.profile.copy(driveLinked = false),
                         messageAr = "تم فصل حساب درايف."
                     )
@@ -242,50 +335,100 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
     }
 
-    fun inspectUrl() = viewModelScope.launch {
+    fun inspectUrl(silentOnFailure: Boolean = false) = viewModelScope.launch {
         val url = _state.value.inputUrl.trim()
-        if (!url.startsWith("http")) {
-            _state.update { it.copy(messageAr = "أدخل رابطاً صحيحاً أولاً.") }
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            if (!silentOnFailure) {
+                _state.update { it.copy(messageAr = "أدخل رابطاً صحيحاً أولاً.") }
+            }
             return@launch
         }
-        _state.update { it.copy(isBusy = true) }
+        _state.update { it.copy(isInspecting = true, inspectResult = null) }
+
+        // 1. Direct YouTube on-phone InnerTube inspection (real formats, real sizes, real duration)
         val localYt = if (youtubeExtractor.extractVideoId(url) != null) {
             runCatching { youtubeExtractor.inspect(url) }.getOrNull()
         } else null
         if (localYt != null) {
-            _state.update { it.copy(isBusy = false, inspectResult = localYt) }
+            val defaultQ = localYt.formats.firstOrNull { it.quality == _state.value.selectedQuality }?.quality
+                ?: localYt.formats.firstOrNull()?.quality
+                ?: "720"
+            _state.update { it.copy(isInspecting = false, inspectResult = localYt, selectedQuality = defaultQ) }
             return@launch
         }
+
+        // 2. Direct file HEAD check (PDF, ZIP, MP4, APK, etc.)
+        val directRes = runCatching { youtubeExtractor.inspectDirectFile(url) }.getOrNull()
+        if (directRes != null) {
+            _state.update { it.copy(isInspecting = false, inspectResult = directRes, selectedQuality = "best") }
+            return@launch
+        }
+
+        // 3. Fallback to cloud gateway inspection
         runCatching { api.inspectMedia(url) }
             .onSuccess { res ->
-                _state.update { it.copy(isBusy = false, inspectResult = res) }
+                val defaultQ = res.formats.firstOrNull { it.quality == _state.value.selectedQuality }?.quality
+                    ?: res.formats.firstOrNull()?.quality
+                    ?: "720"
+                _state.update { it.copy(isInspecting = false, inspectResult = res, selectedQuality = defaultQ) }
             }
             .onFailure { err ->
                 val msg = if (err is ApiException) err.messageAr else "تعذّر قراءة هذا الرابط."
-                _state.update { it.copy(isBusy = false, messageAr = msg) }
+                _state.update {
+                    it.copy(
+                        isInspecting = false,
+                        messageAr = if (silentOnFailure) it.messageAr else msg
+                    )
+                }
             }
     }
 
     fun startTransfer() = viewModelScope.launch {
         val s = _state.value
         val url = s.inputUrl.trim()
-        if (!url.startsWith("http")) {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
             _state.update { it.copy(messageAr = "أدخل رابطاً صحيحاً أولاً.") }
             return@launch
         }
 
-        val isDirectFileUrl = Regex("\\.(mp4|mp3|m4a|pdf|zip|rar|apk|jpg|jpeg|png|webp)(\\?.*)?$", RegexOption.IGNORE_CASE).containsMatchIn(url)
+        val inspected = s.inspectResult
+        val isDirectFileUrl = inspected?.isDirectFile == true ||
+            Regex("\\.(mp4|mp3|m4a|pdf|zip|rar|apk|jpg|jpeg|png|webp)(\\?.*)?$", RegexOption.IGNORE_CASE).containsMatchIn(url)
+
         if (s.selectedDestination == "phone") {
             if (isDirectFileUrl) {
-                enqueuePhoneDownload(url, s.inspectResult?.title ?: "ملف وسائط", s.selectedQuality, null)
-                _state.update { it.copy(messageAr = "بدأ الحفظ على الهاتف في مجلد Downloads/ناقل.", inputUrl = "", inspectResult = null) }
+                val fmt = inspected?.formats?.firstOrNull()
+                enqueuePhoneDownload(
+                    url = url,
+                    title = inspected?.title ?: "ملف وسائط",
+                    mimeType = if (fmt?.isAudioOnly == true) "audio/mp4" else "application/octet-stream",
+                    extHint = fmt?.ext ?: "mp4",
+                    expectedBytes = fmt?.estimatedBytes ?: 0L,
+                    authToken = null,
+                    userAgent = null
+                )
+                _state.update {
+                    it.copy(
+                        messageAr = "بدأ التنزيل إلى الهاتف — تابع التقدم من تبويب العمليات.",
+                        inputUrl = "",
+                        inspectResult = null
+                    )
+                }
                 return@launch
             }
             if (youtubeExtractor.extractVideoId(url) != null) {
                 _state.update { it.copy(isBusy = true) }
                 val stream = runCatching { youtubeExtractor.extractDirectStream(url, s.selectedQuality) }.getOrNull()
                 if (stream != null) {
-                    enqueuePhoneDownload(stream.directUrl, stream.fileName, s.selectedQuality, null)
+                    enqueuePhoneDownload(
+                        url = stream.directUrl,
+                        title = stream.fileName,
+                        mimeType = stream.mimeType,
+                        extHint = if (s.selectedQuality == "audio") "m4a" else "mp4",
+                        expectedBytes = stream.estimatedBytes,
+                        authToken = null,
+                        userAgent = stream.userAgent
+                    )
                     _state.update {
                         it.copy(
                             isBusy = false,
@@ -301,13 +444,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         _state.update { it.copy(isBusy = true) }
-        val fmt = s.inspectResult?.formats?.firstOrNull { it.quality == s.selectedQuality }
+        val fmt = inspected?.formats?.firstOrNull { it.quality == s.selectedQuality }
         runCatching {
             api.startCloudJob(
                 url = url,
                 destination = s.selectedDestination,
                 quality = s.selectedQuality,
-                title = s.inspectResult?.title ?: "ملف وسائط",
+                title = inspected?.title ?: "ملف وسائط",
                 estimatedBytes = fmt?.estimatedBytes ?: 0L,
                 folderId = s.profile.settings.defaultFolderId,
                 folderName = s.profile.settings.defaultFolderName
@@ -318,7 +461,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isBusy = false,
                     inputUrl = "",
                     inspectResult = null,
-                    messageAr = if (s.selectedDestination == "phone") "جاري تجهيز الملف سحابياً وسيُحفظ تلقائياً على الهاتف." else "تمت إضافة الطلب إلى قائمة العمليات."
+                    messageAr = if (s.selectedDestination == "phone") {
+                        "جاري تجهيز الملف سحابياً وسيُحفظ تلقائياً على الهاتف."
+                    } else {
+                        "تمت إضافة الطلب إلى قائمة العمليات."
+                    }
                 )
             }
             refreshJobsOnce()
@@ -328,25 +475,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun enqueuePhoneDownload(url: String, title: String, quality: String, authToken: String?) {
-        val ext = if (quality == "audio") "m4a" else "mp4"
-        val mime = if (quality == "audio") "audio/mp4" else "video/mp4"
+    private fun enqueuePhoneDownload(
+        url: String,
+        title: String,
+        mimeType: String,
+        extHint: String,
+        expectedBytes: Long,
+        authToken: String?,
+        userAgent: String?
+    ) {
         val cleanName = title.replace(Regex("[^\\p{L}\\p{N}\\s._-]"), "").trim().ifBlank { "media" }
-        val finalName = if (cleanName.contains('.')) cleanName else "$cleanName.$ext"
+        val finalName = if (cleanName.contains('.')) cleanName else "$cleanName.$extHint"
         val builder = Data.Builder()
             .putString(LocalDownloadWorker.KEY_URL, url)
             .putString(LocalDownloadWorker.KEY_FILE_NAME, finalName)
-            .putString(LocalDownloadWorker.KEY_MIME_TYPE, mime)
+            .putString(LocalDownloadWorker.KEY_MIME_TYPE, mimeType)
+            .putLong(LocalDownloadWorker.KEY_TOTAL_BYTES, expectedBytes)
         if (!authToken.isNullOrBlank()) {
             builder.putString(LocalDownloadWorker.KEY_AUTH_TOKEN, authToken)
         }
+        if (!userAgent.isNullOrBlank()) {
+            builder.putString(LocalDownloadWorker.KEY_USER_AGENT, userAgent)
+        }
         val req = OneTimeWorkRequestBuilder<LocalDownloadWorker>()
+            .addTag(LocalDownloadWorker.TAG_LOCAL_DOWNLOAD)
             .setInputData(builder.build())
             .build()
-        WorkManager.getInstance(getApplication()).enqueue(req)
+        localJobMeta[req.id.toString()] = finalName to System.currentTimeMillis()
+        workManager.enqueue(req)
     }
 
     fun performJobAction(jobId: String, action: String) = viewModelScope.launch {
+        val local = cachedLocalJobs.firstOrNull { it.id == jobId }
+        if (local != null) {
+            if (action == "cancel") {
+                runCatching { workManager.cancelWorkById(UUID.fromString(jobId)) }
+            }
+            return@launch
+        }
         runCatching { api.jobAction(jobId, action) }
             .onFailure {
                 _state.update { it.copy(messageAr = "تعذّر تنفيذ الإجراء.") }
@@ -354,7 +520,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteJob(jobId: String) = viewModelScope.launch {
+        val local = cachedLocalJobs.firstOrNull { it.id == jobId }
+        if (local != null) {
+            hiddenLocalJobIds.add(jobId)
+            runCatching { workManager.cancelWorkById(UUID.fromString(jobId)) }
+            cachedLocalJobs = cachedLocalJobs.filterNot { it.id == jobId }
+            publishMergedJobs()
+            return@launch
+        }
         runCatching { api.deleteJob(jobId) }
+            .onSuccess {
+                cachedCloudJobs = cachedCloudJobs.filterNot { it.id == jobId }
+                publishMergedJobs()
+            }
             .onFailure {
                 _state.update { it.copy(messageAr = "تعذّر حذف العملية.") }
             }
@@ -363,6 +541,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadFolders() = viewModelScope.launch {
         runCatching { api.listDriveFolders() }
             .onSuccess { list -> _state.update { it.copy(folders = list) } }
+    }
+
+    fun openDriveFolder(folder: DriveFolder) = viewModelScope.launch {
+        _state.update {
+            it.copy(
+                currentDriveFolder = folder,
+                driveFiles = emptyList(),
+                isLoadingDriveFiles = true
+            )
+        }
+        runCatching { api.listDriveFiles(folder.id) }
+            .onSuccess { files ->
+                _state.update { it.copy(driveFiles = files, isLoadingDriveFiles = false) }
+            }
+            .onFailure { err ->
+                val msg = if (err is ApiException) err.messageAr else "تعذّر قراءة ملفات المجلد."
+                _state.update { it.copy(isLoadingDriveFiles = false, messageAr = msg) }
+            }
+    }
+
+    fun closeDriveFolder() {
+        _state.update { it.copy(currentDriveFolder = null, driveFiles = emptyList(), isLoadingDriveFiles = false) }
+    }
+
+    fun refreshCurrentDriveFolder() {
+        val folder = _state.value.currentDriveFolder
+        if (folder != null) {
+            openDriveFolder(folder)
+        } else {
+            loadFolders()
+        }
+    }
+
+    fun downloadDriveFileToPhone(file: DriveFileItem) = viewModelScope.launch {
+        val base = api.getServerUrl()
+        val token = runCatching { api.getIdToken(false) }.getOrNull()
+        if (base.isBlank() || token.isNullOrBlank()) {
+            _state.update { it.copy(messageAr = "تعذّر التحقق من الجلسة، أعد المحاولة.") }
+            return@launch
+        }
+        val encoded = URLEncoder.encode(file.id, "UTF-8")
+        val dlUrl = "$base/api/drive/files/$encoded/download"
+        val ext = file.name.substringAfterLast(".", "bin")
+        enqueuePhoneDownload(
+            url = dlUrl,
+            title = file.name,
+            mimeType = file.mimeType.ifBlank { "application/octet-stream" },
+            extHint = ext,
+            expectedBytes = file.size,
+            authToken = token,
+            userAgent = null
+        )
+        _state.update { it.copy(messageAr = "بدأ تنزيل ${file.name} إلى الهاتف — تابع التقدم في العمليات.") }
+    }
+
+    fun sendDriveFileToTelegram(file: DriveFileItem) = viewModelScope.launch {
+        _state.update { it.copy(isBusy = true) }
+        runCatching { api.sendDriveFileToTelegram(file) }
+            .onSuccess {
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        messageAr = "جاري إرسال ${file.name} إلى تليجرام سحابياً."
+                    )
+                }
+                refreshJobsOnce()
+            }
+            .onFailure { err ->
+                val msg = if (err is ApiException) err.messageAr else "تعذّر الإرسال إلى تليجرام."
+                _state.update { it.copy(isBusy = false, messageAr = msg) }
+            }
     }
 
     fun createFolder(name: String) = viewModelScope.launch {
@@ -446,16 +695,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (api.getServerUrl().isBlank()) return@launch
         runCatching { api.listJobs() }
             .onSuccess { list ->
-                _state.update { it.copy(jobs = list, serverOnline = true) }
-                // Auto-download completed phone jobs to Downloads/ناقل
+                cachedCloudJobs = list
+                _state.update { it.copy(serverOnline = true) }
+                publishMergedJobs()
                 val base = api.getServerUrl()
                 for (job in list) {
                     if (job.destination == "phone" && job.status == "completed" && autoDownloadedPhoneJobs.add(job.id)) {
                         val token = runCatching { api.getIdToken(false) }.getOrNull()
                         if (!token.isNullOrBlank()) {
                             val dlUrl = "$base/api/jobs/${job.id}/download"
-                            val q = if (job.fileName.endsWith(".mp3", true) || job.fileName.endsWith(".m4a", true)) "audio" else "720"
-                            enqueuePhoneDownload(dlUrl, job.fileName, q, token)
+                            val isAudio = job.fileName.endsWith(".mp3", true) || job.fileName.endsWith(".m4a", true)
+                            enqueuePhoneDownload(
+                                url = dlUrl,
+                                title = job.fileName,
+                                mimeType = if (isAudio) "audio/mp4" else "video/mp4",
+                                extHint = if (isAudio) "m4a" else "mp4",
+                                expectedBytes = job.totalBytes,
+                                authToken = token,
+                                userAgent = null
+                            )
                             _state.update { it.copy(messageAr = "بدأ حفظ ${job.fileName} على الهاتف.") }
                         }
                     }
@@ -468,39 +726,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         jobsPollingJob = viewModelScope.launch {
             while (isActive) {
                 refreshJobsOnce()
-                delay(6_000L)
+                delay(4_000L)
             }
         }
-    }
-
-    private fun attachJobsListener() {
-        val uid = auth?.currentUser?.uid ?: return
-        val db = firestore ?: return
-        jobsListener?.remove()
-        jobsListener = db.collection("jobs")
-            .whereEqualTo("uid", uid)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(40)
-            .addSnapshotListener { snap, _ ->
-                if (snap == null) return@addSnapshotListener
-                val list = snap.documents.map { doc ->
-                    TransferJob(
-                        id = doc.getString("id") ?: doc.id,
-                        source = doc.getString("source") ?: "telegram_file",
-                        destination = doc.getString("destination") ?: "drive",
-                        status = doc.getString("status") ?: "queued",
-                        fileName = doc.getString("fileName") ?: "ملف",
-                        totalBytes = doc.getLong("totalBytes") ?: 0L,
-                        bytesTransferred = doc.getLong("bytesTransferred") ?: 0L,
-                        speedBps = doc.getLong("speedBps") ?: 0L,
-                        queuePosition = (doc.getLong("queuePosition") ?: 0L).toInt(),
-                        driveFolderName = doc.getString("driveFolderName"),
-                        errorMessageAr = doc.getString("errorMessageAr"),
-                        createdAt = doc.getLong("createdAt") ?: 0L
-                    )
-                }
-                _state.update { it.copy(jobs = list) }
-            }
     }
 
     private fun syncFcmToken() = viewModelScope.launch {
@@ -513,7 +741,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        jobsListener?.remove()
         jobsPollingJob?.cancel()
+        autoInspectJob?.cancel()
     }
 }

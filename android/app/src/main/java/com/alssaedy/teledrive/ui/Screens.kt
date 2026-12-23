@@ -1,72 +1,117 @@
 package com.alssaedy.teledrive.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alssaedy.teledrive.data.DriveFileItem
+import com.alssaedy.teledrive.data.DriveFolder
+import com.alssaedy.teledrive.data.MediaFormatOption
 import com.alssaedy.teledrive.data.TransferJob
+import com.alssaedy.teledrive.data.UserSettings
 import com.alssaedy.teledrive.ui.theme.*
 
 @Composable
 fun SignInScreen(
+    isFirebaseConfigured: Boolean,
     isBusy: Boolean,
-    messageAr: String?,
-    onSignInClick: () -> Unit,
-    onPreviewClick: () -> Unit = {}
+    onGoogleSignIn: () -> Unit,
+    onPreviewMode: () -> Unit
 ) {
-    Surface(modifier = Modifier.fillMaxSize(), color = SurfaceDark) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SurfaceDark)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = CardDark,
+            border = BorderStroke(1.dp, CardBorder),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Icon(
-                imageVector = Icons.Rounded.CloudSync,
-                contentDescription = null,
-                tint = BrandBlue,
-                modifier = Modifier.size(56.dp)
-            )
-            Spacer(Modifier.height(14.dp))
-            Text("ناقل", style = MaterialTheme.typography.titleLarge.copy(fontSize = 24.sp))
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "نقل ملفات تليجرام والوسائط إلى درايف أو تليجرام أو الهاتف",
-                style = MaterialTheme.typography.bodySmall
-            )
-            Spacer(Modifier.height(24.dp))
-            Button(
-                onClick = onSignInClick,
-                enabled = !isBusy,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.height(44.dp)
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(ArabicText.BTN_SIGN_IN, fontSize = 14.sp)
-            }
-            Spacer(Modifier.height(8.dp))
-            TextButton(onClick = onPreviewClick) {
-                Text("الدخول بوضع التجربة", fontSize = 12.sp, color = TextMuted)
-            }
-            if (!messageAr.isNullOrBlank()) {
-                Spacer(Modifier.height(12.dp))
-                Text(messageAr, color = StatusAmber, style = MaterialTheme.typography.bodySmall)
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(AccentPillBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudSync,
+                        contentDescription = null,
+                        tint = BrandBlue,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Text("ناقل", style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "نقل سحابي ومباشر بين تليجرام وجوجل درايف والهاتف",
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(22.dp))
+                Button(
+                    onClick = onGoogleSignIn,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AccentPillBg,
+                        contentColor = BrandBlue
+                    ),
+                    border = BorderStroke(1.dp, AccentPillBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = BrandBlue,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(ArabicText.BTN_SIGN_IN, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                if (!isFirebaseConfigured) {
+                    Spacer(Modifier.height(12.dp))
+                    TextButton(onClick = onPreviewMode) {
+                        Text("معاينة الواجهة", fontSize = 12.sp, color = TextMuted)
+                    }
+                }
             }
         }
     }
@@ -81,127 +126,351 @@ fun HomeScreen(
     onInspect: () -> Unit,
     onStart: () -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
+    val inspected = state.inspectResult
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .background(SurfaceDark)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Refined Header
         item {
-            CompactCard {
-                Text("رابط جديد", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = state.inputUrl,
-                    onValueChange = onUrlChange,
-                    placeholder = { Text("الصق الرابط هنا", fontSize = 12.sp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                    trailingIcon = {
-                        if (state.inputUrl.isNotBlank()) {
-                            IconButton(
-                                onClick = { onUrlChange("") },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                            }
-                        }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CardElevated),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudSync,
+                            contentDescription = null,
+                            tint = BrandBlue,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
-                )
-                Spacer(Modifier.height(10.dp))
-
-                // Compact 3-destination row: درايف | تليجرام | الهاتف
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    CompactChoiceButton(
-                        label = ArabicText.DEST_DRIVE,
-                        icon = Icons.Rounded.CloudUpload,
-                        selected = state.selectedDestination == "drive",
-                        onClick = { onDestinationChange("drive") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    CompactChoiceButton(
-                        label = ArabicText.DEST_TELEGRAM,
-                        icon = Icons.Rounded.Send,
-                        selected = state.selectedDestination == "telegram",
-                        onClick = { onDestinationChange("telegram") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    CompactChoiceButton(
-                        label = ArabicText.DEST_PHONE,
-                        icon = Icons.Rounded.Smartphone,
-                        selected = state.selectedDestination == "phone",
-                        onClick = { onDestinationChange("phone") },
-                        modifier = Modifier.weight(1f)
-                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("ناقل", style = MaterialTheme.typography.titleLarge)
+                        Text("نقل سحابي ومباشر", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
 
-                Spacer(Modifier.height(10.dp))
-
-                // Compact quality chips
-                val qualities = listOf("best", "1080", "720", "480", "360", "audio")
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(qualities) { q ->
-                        FilterChip(
-                            selected = state.selectedQuality == q,
-                            onClick = { onQualityChange(q) },
-                            label = { Text(ArabicText.qualityLabel(q), fontSize = 11.sp) },
-                            modifier = Modifier.height(30.dp)
+                // Connection status pill
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = CardDark,
+                    border = BorderStroke(1.dp, CardBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (state.serverOnline) StatusGreen else StatusAmber)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (state.serverOnline) "متصل" else "جاري الاتصال",
+                            fontSize = 11.sp,
+                            color = TextSecondary
                         )
                     }
                 }
+            }
+        }
 
-                Spacer(Modifier.height(10.dp))
+        // URL Input Card
+        item {
+            RefinedCard {
+                Text(
+                    "الرابط",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                OutlinedTextField(
+                    value = state.inputUrl,
+                    onValueChange = onUrlChange,
+                    placeholder = { Text("الصق رابط فيديو أو ملف مباشر هنا...", fontSize = 13.sp, color = TextMuted) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentPillBorder,
+                        unfocusedBorderColor = CardBorder,
+                        focusedContainerColor = CardElevated,
+                        unfocusedContainerColor = CardElevated,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    ),
+                    trailingIcon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (state.inputUrl.isNotEmpty()) {
+                                IconButton(onClick = { onUrlChange("") }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Rounded.Close, contentDescription = null, tint = TextMuted, modifier = Modifier.size(17.dp))
+                                }
+                            } else {
+                                TextButton(
+                                    onClick = {
+                                        val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                        if (pasted.isNotBlank()) onUrlChange(pasted)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                ) {
+                                    Text("لصق", fontSize = 12.sp, color = BrandBlue, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(Modifier.height(12.dp))
+
+                // Segmented Destination Bar (Studio-inspired 3-pill bar)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = CardElevated,
+                    border = BorderStroke(1.dp, CardBorder),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        val dests = listOf(
+                            Triple("drive", ArabicText.DEST_DRIVE, Icons.Rounded.CloudUpload),
+                            Triple("telegram", ArabicText.DEST_TELEGRAM, Icons.AutoMirrored.Rounded.Send),
+                            Triple("phone", ArabicText.DEST_PHONE, Icons.Rounded.PhoneAndroid)
+                        )
+                        dests.forEach { (key, label, icon) ->
+                            val selected = state.selectedDestination == key
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (selected) AccentPillBg else Color.Transparent)
+                                    .clickable { onDestinationChange(key) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        icon,
+                                        contentDescription = null,
+                                        tint = if (selected) BrandBlue else TextMuted,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) BrandBlue else TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Inspect button when URL is typed but not inspected yet
+                if (state.inputUrl.trim().startsWith("http") && inspected == null && !state.isInspecting) {
+                    Spacer(Modifier.height(10.dp))
                     OutlinedButton(
                         onClick = onInspect,
-                        enabled = !state.isBusy,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, AccentPillBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = AccentPillBg.copy(alpha = 0.45f),
+                            contentColor = BrandBlue
+                        ),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
+                            .fillMaxWidth()
+                            .height(42.dp)
                     ) {
-                        Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(ArabicText.BTN_INSPECT, fontSize = 12.sp)
+                        Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(ArabicText.BTN_INSPECT, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     }
+                }
+            }
+        }
+
+        // Loading state while inspecting URL
+        if (state.isInspecting) {
+            item {
+                RefinedCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = BrandBlue,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "جارٍ التعرف على الرابط وجلب الصيغ والأحجام الحقيقية...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        // Real Metadata & Formats Card — ONLY shown AFTER inspection completes!
+        if (inspected != null) {
+            item {
+                RefinedCard(borderColor = AccentPillBorder) {
+                    // Platform + Duration row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = AccentPillBg
+                        ) {
+                            Text(
+                                inspected.platformAr,
+                                color = BrandBlue,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                        if (inspected.durationSec > 0) {
+                            Text(
+                                "المدة: ${ArabicText.formatDuration(inspected.durationSec)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        inspected.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (inspected.author.isNotBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            inspected.author,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    // Real available formats with real sizes
+                    if (inspected.formats.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(color = CardBorder)
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            if (inspected.isDirectFile) "تفاصيل الملف" else "الصيغ والدقة المتاحة",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            inspected.formats.forEach { fmt ->
+                                FormatOptionRow(
+                                    option = fmt,
+                                    selected = state.selectedQuality == fmt.quality,
+                                    onClick = { onQualityChange(fmt.quality) }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
                     Button(
                         onClick = onStart,
                         enabled = !state.isBusy,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BrandBlue,
+                            contentColor = Color(0xFF06131D)
+                        ),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
+                            .fillMaxWidth()
+                            .height(46.dp)
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(ArabicText.BTN_START, fontSize = 12.sp)
+                        if (state.isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = Color(0xFF06131D),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                if (state.selectedDestination == "phone") Icons.Rounded.Download else Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (state.selectedDestination == "phone") ArabicText.BTN_DOWNLOAD_PHONE else ArabicText.BTN_START,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (!state.isInspecting && state.inputUrl.isBlank()) {
+            // Subtle empty-state helper
+            item {
+                RefinedCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Rounded.Link,
+                            contentDescription = null,
+                            tint = TextMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "الصق أي رابط فيديو أو ملف مباشر للتعرف عليه تلقائياً وعرض الصيغ والأحجام المتاحة.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted
+                        )
                     }
                 }
             }
         }
 
-        state.inspectResult?.let { info ->
-            item {
-                CompactCard {
-                    Text(info.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(4.dp))
-                    Text(info.platformAr, style = MaterialTheme.typography.bodySmall, color = BrandTeal)
-                }
-            }
-        }
-
+        // Quick Account & Folder Status Strip
         item {
-            CompactCard {
+            RefinedCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -209,13 +478,81 @@ fun HomeScreen(
                 ) {
                     StatusDotLabel("درايف", state.profile.driveLinked)
                     StatusDotLabel("تليجرام", state.profile.telegramLinked)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            state.profile.settings.defaultFolderName,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormatOptionRow(
+    option: MediaFormatOption,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) AccentPillBg else CardElevated,
+        border = BorderStroke(1.dp, if (selected) AccentPillBorder else CardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(
+                    imageVector = if (option.isAudioOnly) Icons.Rounded.AudioFile else Icons.Rounded.VideoFile,
+                    contentDescription = null,
+                    tint = if (selected) BrandBlue else TextMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column {
                     Text(
-                        state.profile.settings.defaultFolderName,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        option.labelAr,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) BrandBlue else TextPrimary
+                    )
+                    Text(
+                        option.ext.uppercase(),
+                        fontSize = 10.5.sp,
+                        color = TextMuted
                     )
                 }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (option.estimatedBytes > 0L) {
+                    Text(
+                        ArabicText.formatBytes(option.estimatedBytes),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (selected) BrandTeal else TextSecondary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Icon(
+                    imageVector = if (selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                    contentDescription = null,
+                    tint = if (selected) BrandBlue else TextMuted,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }
@@ -228,11 +565,26 @@ fun JobsScreen(
     onDelete: (String) -> Unit
 ) {
     if (jobs.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(SurfaceDark),
+            contentAlignment = Alignment.Center
+        ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Rounded.Inbox, contentDescription = null, tint = TextMuted, modifier = Modifier.size(40.dp))
-                Spacer(Modifier.height(8.dp))
-                Text("لا توجد عمليات حالياً", style = MaterialTheme.typography.bodySmall)
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CardDark),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Inbox, contentDescription = null, tint = TextMuted, modifier = Modifier.size(28.dp))
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("لا توجد عمليات حالياً", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                Spacer(Modifier.height(4.dp))
+                Text("أي ملف من تليجرام أو رابط أو تنزيل سيظهر هنا مباشرة", style = MaterialTheme.typography.bodySmall)
             }
         }
         return
@@ -241,9 +593,13 @@ fun JobsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .background(SurfaceDark)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        item {
+            Text("العمليات (${jobs.size})", style = MaterialTheme.typography.titleMedium)
+        }
         items(jobs, key = { it.id }) { job ->
             JobRowCard(job = job, onAction = onAction, onDelete = onDelete)
         }
@@ -263,8 +619,9 @@ private fun JobRowCard(
         "failed" -> StatusRed
         else -> TextMuted
     }
+    val pct = job.progressPercent
 
-    CompactCard {
+    RefinedCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -272,44 +629,100 @@ private fun JobRowCard(
         ) {
             Text(
                 job.fileName,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             Spacer(Modifier.width(8.dp))
-            Text(ArabicText.statusLabel(job.status), color = statusColor, fontSize = 11.sp)
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = statusColor.copy(alpha = 0.14f)
+            ) {
+                Text(
+                    if (job.status == "running") "$pct%" else ArabicText.statusLabel(job.status, job.destination),
+                    color = statusColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
         }
 
-        if (job.status == "running" || job.status == "paused") {
-            Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                buildString {
+                    append("الوجهة: ")
+                    append(ArabicText.destinationLabel(job.destination))
+                    if (!job.driveFolderName.isNullOrBlank()) {
+                        append(" • ")
+                        append(job.driveFolderName)
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (job.status == "running") {
+                Text(
+                    ArabicText.statusLabel(job.status, job.destination),
+                    color = BrandBlue,
+                    fontSize = 11.sp
+                )
+            }
+        }
+
+        // Real progress bar + KB/MB numbers + 0..100%
+        if (job.status == "running" || job.status == "paused" || job.status == "completed") {
+            Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(
                 progress = { job.progressFraction },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(5.dp),
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(4.dp)),
                 color = statusColor,
                 trackColor = CardBorder
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(5.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                val sizeLabel = when {
+                    job.totalBytes > 0L -> "${ArabicText.formatBytes(job.bytesTransferred)} / ${ArabicText.formatBytes(job.totalBytes)}"
+                    job.bytesTransferred > 0L -> ArabicText.formatBytes(job.bytesTransferred)
+                    else -> "0 ك.ب"
+                }
                 Text(
-                    "${ArabicText.formatBytes(job.bytesTransferred)} / ${ArabicText.formatBytes(job.totalBytes)} (${job.progressPercent}%)",
+                    "$sizeLabel  ($pct%)",
                     style = MaterialTheme.typography.bodySmall,
-                    fontSize = 11.sp
+                    color = TextSecondary,
+                    fontSize = 11.5.sp
                 )
-                if (job.speedBps > 0 && job.status == "running") {
-                    Text("${ArabicText.formatBytes(job.speedBps)}/ث", style = MaterialTheme.typography.bodySmall, fontSize = 11.sp)
+                if (job.speedBps > 0L && job.status == "running") {
+                    Text(
+                        "${ArabicText.formatBytes(job.speedBps)}/ث",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BrandTeal,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
         }
 
         if (!job.errorMessageAr.isNullOrBlank()) {
-            Spacer(Modifier.height(4.dp))
-            Text(job.errorMessageAr, color = StatusRed, fontSize = 11.sp)
+            Spacer(Modifier.height(6.dp))
+            Text(job.errorMessageAr, color = StatusRed, fontSize = 11.5.sp)
         }
 
         Spacer(Modifier.height(6.dp))
@@ -319,14 +732,16 @@ private fun JobRowCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (job.status == "running" || job.status == "queued") {
-                MiniActionButton(ArabicText.BTN_PAUSE, Icons.Rounded.Pause) {
-                    onAction(job.id, "pause")
+                if (!job.isLocal) {
+                    MiniActionButton(ArabicText.BTN_PAUSE, Icons.Rounded.Pause) {
+                        onAction(job.id, "pause")
+                    }
+                    Spacer(Modifier.width(4.dp))
                 }
-                Spacer(Modifier.width(4.dp))
                 MiniActionButton(ArabicText.BTN_CANCEL, Icons.Rounded.Close, StatusRed) {
                     onAction(job.id, "cancel")
                 }
-            } else if (job.status == "paused" || job.status == "failed") {
+            } else if ((job.status == "paused" || job.status == "failed") && !job.isLocal) {
                 MiniActionButton(ArabicText.BTN_RESUME, Icons.Rounded.PlayArrow, BrandTeal) {
                     onAction(job.id, "resume")
                 }
@@ -349,84 +764,326 @@ fun DriveFoldersScreen(
     onRefresh: () -> Unit,
     onCreateFolder: (String) -> Unit,
     onSelectDefault: (String, String) -> Unit,
+    onOpenFolder: (DriveFolder) -> Unit,
+    onCloseFolder: () -> Unit,
+    onDownloadFile: (DriveFileItem) -> Unit,
+    onSendFileToTelegram: (DriveFileItem) -> Unit,
     onLinkDrive: () -> Unit
 ) {
     var newFolderName by remember { mutableStateOf("") }
 
     if (!state.profile.driveLinked) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(SurfaceDark),
+            contentAlignment = Alignment.Center
+        ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = TextMuted, modifier = Modifier.size(40.dp))
-                Spacer(Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CardDark),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = TextMuted, modifier = Modifier.size(28.dp))
+                }
+                Spacer(Modifier.height(10.dp))
                 Text("حساب درايف غير مربوط", style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(12.dp))
-                Button(onClick = onLinkDrive, shape = RoundedCornerShape(10.dp), modifier = Modifier.height(38.dp)) {
-                    Text(ArabicText.BTN_LINK, fontSize = 12.sp)
+                Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = onLinkDrive,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentPillBg, contentColor = BrandBlue),
+                    border = BorderStroke(1.dp, AccentPillBorder)
+                ) {
+                    Text(ArabicText.BTN_LINK, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
         return
     }
 
+    val openFolder = state.currentDriveFolder
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .background(SurfaceDark)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item {
-            CompactCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedTextField(
-                        value = newFolderName,
-                        onValueChange = { newFolderName = it },
-                        placeholder = { Text(ArabicText.BTN_NEW_FOLDER, fontSize = 12.sp) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        onClick = {
-                            onCreateFolder(newFolderName)
-                            newFolderName = ""
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        modifier = Modifier.height(42.dp)
+        if (openFolder != null) {
+            // Inside a folder header
+            item {
+                val isDefault = state.profile.settings.defaultFolderId == openFolder.id
+                RefinedCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        IconButton(onClick = onCloseFolder, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = BrandBlue)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                openFolder.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                if (isDefault) "المجلد الافتراضي للحفظ" else "ملفات المجلد",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isDefault) BrandTeal else TextMuted
+                            )
+                        }
+                        if (!isDefault) {
+                            TextButton(onClick = { onSelectDefault(openFolder.id, openFolder.name) }) {
+                                Text("تعيين افتراضي", fontSize = 11.5.sp, color = BrandBlue)
+                            }
+                        }
+                        IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
+                        }
                     }
-                    IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            if (state.isLoadingDriveFiles) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = BrandBlue, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
+                    }
+                }
+            } else if (state.driveFiles.isEmpty()) {
+                item {
+                    RefinedCard {
+                        Text(
+                            "هذا المجلد فارغ حالياً.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    }
+                }
+            } else {
+                items(state.driveFiles, key = { it.id }) { file ->
+                    if (file.isFolder) {
+                        RefinedCard(onClick = { onOpenFolder(DriveFolder(file.id, file.name)) }) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Folder, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(22.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text(file.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Icon(Icons.Rounded.ChevronLeft, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else {
+                        DriveFileRowCard(
+                            file = file,
+                            telegramLinked = state.profile.telegramLinked,
+                            onDownload = { onDownloadFile(file) },
+                            onSendTelegram = { onSendFileToTelegram(file) }
+                        )
+                    }
+                }
+            }
+        } else {
+            // Root folders list view
+            item {
+                RefinedCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = newFolderName,
+                            onValueChange = { newFolderName = it },
+                            placeholder = { Text(ArabicText.BTN_NEW_FOLDER, fontSize = 12.5.sp, color = TextMuted) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentPillBorder,
+                                unfocusedBorderColor = CardBorder,
+                                focusedContainerColor = CardElevated,
+                                unfocusedContainerColor = CardElevated
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                onCreateFolder(newFolderName)
+                                newFolderName = ""
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentPillBg, contentColor = BrandBlue),
+                            border = BorderStroke(1.dp, AccentPillBorder),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier.height(46.dp)
+                        ) {
+                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TextMuted, modifier = Modifier.size(19.dp))
+                        }
+                    }
+                }
+            }
+
+            item {
+                Text(
+                    "اضغط على أي مجلد لعرض ملفاته وتنزيلها، أو اضغط على النجمة لتعيينه كمجلد افتراضي",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted
+                )
+            }
+
+            items(state.folders, key = { it.id }) { folder ->
+                val selected = state.profile.settings.defaultFolderId == folder.id
+                RefinedCard(
+                    borderColor = if (selected) AccentPillBorder else CardBorder,
+                    onClick = { onOpenFolder(folder) }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) AccentPillBg else CardElevated),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Folder,
+                                contentDescription = null,
+                                tint = if (selected) BrandBlue else TextMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(folder.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            if (selected) {
+                                Text("المجلد الافتراضي", fontSize = 11.sp, color = BrandTeal)
+                            }
+                        }
+                        IconButton(
+                            onClick = { onSelectDefault(folder.id, folder.name) },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (selected) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                contentDescription = null,
+                                tint = if (selected) StatusAmber else TextMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Icon(Icons.Rounded.ChevronLeft, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
                     }
                 }
             }
         }
+    }
+}
 
-        items(state.folders, key = { it.id }) { folder ->
-            val selected = state.profile.settings.defaultFolderId == folder.id
-            CompactCard(
-                borderColor = if (selected) BrandBlue else CardBorder,
-                onClick = { onSelectDefault(folder.id, folder.name) }
+@Composable
+private fun DriveFileRowCard(
+    file: DriveFileItem,
+    telegramLinked: Boolean,
+    onDownload: () -> Unit,
+    onSendTelegram: () -> Unit
+) {
+    val icon = when {
+        file.mimeType.startsWith("video/") -> Icons.Rounded.VideoFile
+        file.mimeType.startsWith("audio/") -> Icons.Rounded.AudioFile
+        file.mimeType.startsWith("image/") -> Icons.Rounded.Image
+        file.mimeType.contains("pdf") -> Icons.Rounded.PictureAsPdf
+        else -> Icons.AutoMirrored.Rounded.InsertDriveFile
+    }
+    RefinedCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(CardElevated),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Folder,
-                        contentDescription = null,
-                        tint = if (selected) BrandBlue else TextMuted,
-                        modifier = Modifier.size(20.dp)
+                Icon(icon, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    file.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (file.size > 0L) {
+                    Text(
+                        ArabicText.formatBytes(file.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted
                     )
-                    Spacer(Modifier.width(10.dp))
-                    Text(folder.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    if (selected) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(18.dp))
-                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onDownload,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, AccentPillBorder),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = AccentPillBg.copy(alpha = 0.5f),
+                    contentColor = BrandBlue
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("للهاتف", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (telegramLinked) {
+                OutlinedButton(
+                    onClick = onSendTelegram,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CardBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = CardElevated,
+                        contentColor = TextSecondary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("لتليجرام", fontSize = 12.sp)
                 }
             }
         }
@@ -440,8 +1097,7 @@ fun SettingsScreen(
     onLinkDrive: () -> Unit,
     onUnlinkDrive: () -> Unit,
     onLinkTelegram: () -> Unit,
-    onToggleAutoCategorize: (Boolean) -> Unit,
-    onToggleSkipDuplicates: (Boolean) -> Unit,
+    onSaveSettings: (UserSettings) -> Unit,
     onAddMember: (String, String) -> Unit,
     onRemoveMember: (String) -> Unit,
     onSignOut: () -> Unit
@@ -453,49 +1109,61 @@ fun SettingsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .background(SurfaceDark)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            CompactCard {
+            Text("الخدمة السحابية", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            Spacer(Modifier.height(6.dp))
+            RefinedCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("الخدمة السحابية", style = MaterialTheme.typography.titleMedium)
+                    Text("عنوان البوابة", style = MaterialTheme.typography.bodyMedium)
                     StatusDotLabel(if (state.serverOnline) "متصل" else "غير متصل", state.serverOnline)
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
                         value = serverUrlInput,
                         onValueChange = { serverUrlInput = it },
-                        placeholder = { Text("رابط الخدمة السحابية", fontSize = 12.sp) },
+                        placeholder = { Text("https://tel-drive-botapp.vercel.app", fontSize = 11.5.sp) },
                         singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = AccentPillBorder,
+                            unfocusedBorderColor = CardBorder,
+                            focusedContainerColor = CardElevated,
+                            unfocusedContainerColor = CardElevated
+                        ),
                         modifier = Modifier.weight(1f)
                     )
                     Button(
                         onClick = { onSaveServerUrl(serverUrlInput) },
                         enabled = !state.isBusy,
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        modifier = Modifier.height(42.dp)
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentPillBg, contentColor = BrandBlue),
+                        border = BorderStroke(1.dp, AccentPillBorder),
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        modifier = Modifier.height(46.dp)
                     ) {
-                        Text("حفظ", fontSize = 12.sp)
+                        Text("حفظ", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
         }
 
         item {
-            CompactCard {
-                Text("الحسابات", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
+            Text("الحسابات", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            Spacer(Modifier.height(6.dp))
+            RefinedCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -503,25 +1171,33 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         StatusDotLabel("درايف", state.profile.driveLinked)
-                        if (state.profile.driveLinked && state.profile.email.isNotBlank()) {
+                        if (state.profile.email.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
                             Text(
-                                text = state.profile.email,
+                                state.profile.email,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextMuted,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp)
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    TextButton(
-                        onClick = if (state.profile.driveLinked) onUnlinkDrive else onLinkDrive,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text(if (state.profile.driveLinked) ArabicText.BTN_CHANGE else ArabicText.BTN_LINK, fontSize = 12.sp)
+                    Row {
+                        if (state.profile.driveLinked) {
+                            TextButton(onClick = onUnlinkDrive) {
+                                Text("فصل", color = StatusRed, fontSize = 12.sp)
+                            }
+                        }
+                        TextButton(onClick = onLinkDrive) {
+                            Text(
+                                if (state.profile.driveLinked) ArabicText.BTN_CHANGE else ArabicText.BTN_LINK,
+                                fontSize = 12.sp,
+                                color = BrandBlue
+                            )
+                        }
                     }
                 }
-                HorizontalDivider(color = CardBorder, modifier = Modifier.padding(vertical = 4.dp))
+                HorizontalDivider(color = CardBorder, modifier = Modifier.padding(vertical = 8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -529,94 +1205,120 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         StatusDotLabel("تليجرام", state.profile.telegramLinked)
-                        val tgHandle = state.profile.telegramUsername?.takeIf { it.isNotBlank() }
-                        if (state.profile.telegramLinked && tgHandle != null) {
+                        if (!state.profile.telegramUsername.isNullOrBlank()) {
+                            Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "@$tgHandle",
+                                "@${state.profile.telegramUsername}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextMuted,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp)
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    TextButton(
-                        onClick = onLinkTelegram,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text(if (state.profile.telegramLinked) ArabicText.BTN_CHANGE else ArabicText.BTN_LINK, fontSize = 12.sp)
+                    TextButton(onClick = onLinkTelegram) {
+                        Text(
+                            if (state.profile.telegramLinked) ArabicText.BTN_CHANGE else ArabicText.BTN_LINK,
+                            fontSize = 12.sp,
+                            color = BrandBlue
+                        )
                     }
                 }
             }
         }
 
         item {
-            CompactCard {
-                Text("التفضيلات", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(6.dp))
+            Text("التفضيلات", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            Spacer(Modifier.height(6.dp))
+            RefinedCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("ترتيب تلقائي حسب النوع", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = settings.autoCategorize, onCheckedChange = onToggleAutoCategorize)
+                    Switch(
+                        checked = settings.autoCategorize,
+                        onCheckedChange = { onSaveSettings(settings.copy(autoCategorize = it)) }
+                    )
                 }
+                HorizontalDivider(color = CardBorder, modifier = Modifier.padding(vertical = 4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("تجنب التكرار", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = settings.skipDuplicates, onCheckedChange = onToggleSkipDuplicates)
+                    Switch(
+                        checked = settings.skipDuplicates,
+                        onCheckedChange = { onSaveSettings(settings.copy(skipDuplicates = it)) }
+                    )
                 }
             }
         }
 
         if (state.profile.isAdmin) {
             item {
-                CompactCard {
-                    Text("إدارة الأصدقاء (${state.members.size}/${state.maxMembers})", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(8.dp))
+                Text("إدارة الأصدقاء (${state.members.size}/${state.maxMembers})", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                Spacer(Modifier.height(6.dp))
+                RefinedCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedTextField(
                             value = memberEmail,
                             onValueChange = { memberEmail = it },
-                            placeholder = { Text("بريد الصديق", fontSize = 12.sp) },
+                            placeholder = { Text("بريد الصديق", fontSize = 12.sp, color = TextMuted) },
                             singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentPillBorder,
+                                unfocusedBorderColor = CardBorder,
+                                focusedContainerColor = CardElevated,
+                                unfocusedContainerColor = CardElevated
+                            ),
                             modifier = Modifier.weight(1f)
                         )
                         Button(
                             onClick = {
-                                if (memberEmail.contains("@")) {
-                                    onAddMember(memberEmail.trim(), "")
+                                val email = memberEmail.trim()
+                                if (email.contains("@")) {
+                                    onAddMember(email, "")
                                     memberEmail = ""
                                 }
                             },
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp),
-                            modifier = Modifier.height(42.dp)
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentPillBg, contentColor = BrandBlue),
+                            border = BorderStroke(1.dp, AccentPillBorder),
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            modifier = Modifier.height(46.dp)
                         ) {
-                            Text(ArabicText.BTN_ADD, fontSize = 12.sp)
+                            Text(ArabicText.BTN_ADD, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    state.members.forEach { m ->
+
+                    state.members.forEach { member ->
+                        HorizontalDivider(color = CardBorder, modifier = Modifier.padding(vertical = 6.dp))
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 2.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(m.email, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { onRemoveMember(m.email) }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = StatusRed, modifier = Modifier.size(16.dp))
+                            Text(
+                                member.email,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            IconButton(
+                                onClick = { onRemoveMember(member.email) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = null, tint = StatusRed, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -627,74 +1329,42 @@ fun SettingsScreen(
         item {
             OutlinedButton(
                 onClick = onSignOut,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, StatusRed.copy(alpha = 0.4f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusRed),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(38.dp)
+                    .height(44.dp)
             ) {
                 Icon(Icons.Rounded.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(ArabicText.BTN_SIGN_OUT, fontSize = 12.sp)
+                Text(ArabicText.BTN_SIGN_OUT, fontSize = 13.sp)
             }
         }
     }
 }
 
 @Composable
-private fun CompactCard(
+private fun RefinedCard(
     borderColor: Color = CardBorder,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val modifier = Modifier.fillMaxWidth()
-    if (onClick != null) {
-        Surface(
-            onClick = onClick,
-            shape = RoundedCornerShape(12.dp),
-            color = CardDark,
-            border = BorderStroke(1.dp, borderColor),
-            modifier = modifier
-        ) {
-            Column(modifier = Modifier.padding(12.dp), content = content)
-        }
+    val modifier = if (onClick != null) {
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
     } else {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = CardDark,
-            border = BorderStroke(1.dp, borderColor),
-            modifier = modifier
-        ) {
-            Column(modifier = Modifier.padding(12.dp), content = content)
-        }
+        Modifier.fillMaxWidth()
     }
-}
-
-@Composable
-private fun CompactChoiceButton(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val bg = if (selected) BrandBlue else SurfaceDark
-    val fg = if (selected) Color.White else TextMuted
     Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = bg,
-        border = BorderStroke(1.dp, if (selected) BrandBlue else CardBorder),
-        modifier = modifier.height(36.dp)
+        shape = RoundedCornerShape(14.dp),
+        color = CardDark,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
     ) {
-        Row(
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 6.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        }
+        Column(modifier = Modifier.padding(14.dp), content = content)
     }
 }
 
@@ -707,25 +1377,25 @@ private fun MiniActionButton(
 ) {
     TextButton(
         onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-        modifier = Modifier.height(28.dp)
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+        modifier = Modifier.height(30.dp)
     ) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
-        Spacer(Modifier.width(3.dp))
-        Text(label, color = tint, fontSize = 11.sp)
+        Spacer(Modifier.width(4.dp))
+        Text(label, fontSize = 11.5.sp, color = tint)
     }
 }
 
 @Composable
 private fun StatusDotLabel(label: String, connected: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            imageVector = if (connected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-            contentDescription = null,
-            tint = if (connected) StatusGreen else TextMuted,
-            modifier = Modifier.size(16.dp)
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(if (connected) StatusGreen else TextMuted.copy(alpha = 0.5f))
         )
-        Spacer(Modifier.width(5.dp))
+        Spacer(Modifier.width(7.dp))
         Text(label, style = MaterialTheme.typography.bodyMedium)
     }
 }
