@@ -91,10 +91,10 @@ class MainActivity : ComponentActivity() {
 
                     if (!state.isSignedIn) {
                         SignInScreen(
+                            isFirebaseConfigured = state.isFirebaseConfigured,
                             isBusy = state.isBusy,
-                            messageAr = state.messageAr,
-                            onSignInClick = { startGoogleSignIn() },
-                            onPreviewClick = { viewModel.enterPreviewMode() }
+                            onGoogleSignIn = { startGoogleSignIn() },
+                            onPreviewMode = { viewModel.enterPreviewMode() }
                         )
                     } else {
                         var activeTab by remember { mutableIntStateOf(0) }
@@ -170,12 +170,7 @@ class MainActivity : ComponentActivity() {
                                                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                             }
                                         },
-                                        onToggleAutoCategorize = { enabled ->
-                                            viewModel.saveSettings(state.profile.settings.copy(autoCategorize = enabled))
-                                        },
-                                        onToggleSkipDuplicates = { enabled ->
-                                            viewModel.saveSettings(state.profile.settings.copy(skipDuplicates = enabled))
-                                        },
+                                        onSaveSettings = viewModel::saveSettings,
                                         onAddMember = viewModel::addMember,
                                         onRemoveMember = viewModel::removeMember,
                                         onSignOut = viewModel::signOut
