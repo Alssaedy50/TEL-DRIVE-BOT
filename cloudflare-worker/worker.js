@@ -673,6 +673,14 @@ export default {
         );
         authUrl.searchParams.set('access_type', 'offline');
         authUrl.searchParams.set('prompt', 'consent select_account');
+        const tgChat = (url.searchParams.get('tg_chat') || '').trim();
+        const tgUser = (url.searchParams.get('tg_user') || '').trim();
+        if (tgChat && /^\d+$/.test(tgChat)) {
+          const st = b64urlEncode(
+            new TextEncoder().encode(JSON.stringify({ tgChatId: Number(tgChat), tgUsername: tgUser || null }))
+          );
+          authUrl.searchParams.set('state', st);
+        }
         return Response.redirect(authUrl.toString(), 302);
       }
 
@@ -762,15 +770,38 @@ export default {
         if (tokenData.refresh_token) {
           patch.driveRefreshTokenEnc = await encryptSecret(tokenData.refresh_token, env);
         }
+        let tgState = null;
+        const rawState = (url.searchParams.get('state') || '').trim();
+        if (rawState) {
+          try {
+            tgState = JSON.parse(new TextDecoder().decode(b64urlDecode(rawState)));
+          } catch {
+            tgState = null;
+          }
+        }
+        if (tgState && tgState.tgChatId) {
+          patch.telegramChatId = Number(tgState.tgChatId);
+          if (tgState.tgUsername) patch.telegramUsername = String(tgState.tgUsername);
+        }
+
         if (!existing) {
-          patch.telegramChatId = null;
-          patch.telegramUsername = null;
+          if (!('telegramChatId' in patch)) patch.telegramChatId = null;
+          if (!('telegramUsername' in patch)) patch.telegramUsername = null;
           patch.fcmToken = null;
           patch.settings = { ...DEFAULT_USER_SETTINGS };
           patch.createdAt = now;
           await fsSet(env, `users/${uid}`, patch, false);
         } else {
           await fsSet(env, `users/${uid}`, patch, true);
+        }
+
+        if (tgState && tgState.tgChatId) {
+          const botName = (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim();
+          return authBridgeHtml(
+            `https://t.me/${botName}`,
+            'تم ربط حساب جوجل ودرايف بنجاح',
+            `البريد المربوط: ${email} — يمكنك العودة الآن إلى تليجرام وإرسال الملفات مباشرة.`
+          );
         }
 
         const customToken = await createFirebaseCustomToken(uid, { email, isAdmin }, env);

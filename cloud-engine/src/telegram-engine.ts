@@ -7,6 +7,7 @@ import { CONFIG } from './config.js';
 import {
   consumeTelegramLinkToken,
   getUserByTelegramChatId,
+  listQueuedJobs,
   updateUserFields,
 } from './firestore.js';
 import { TransferJob, UserAccount } from './types.js';
@@ -39,6 +40,57 @@ function preventExportedSenderAutoDisconnect(client: TelegramClient): void {
     clearTimeout(timer);
     timeoutsMap.delete(dcId);
   }
+}
+
+const GATEWAY_BASE_URL = (process.env.GATEWAY_BASE_URL || 'https://tel-drive-botapp.vercel.app').trim().replace(/\/+$/, '');
+
+function buildBotLinkUrl(chatId: number, username?: string | null): string {
+  const u = username ? `&tg_user=${encodeURIComponent(username)}` : '';
+  return `${GATEWAY_BASE_URL}/auth/google/start?tg_chat=${chatId}${u}`;
+}
+
+function buildSettingsMessage(user: UserAccount, chatId: number, username?: string | null) {
+  const s = user.settings;
+  const text = [
+    'الإعدادات الحالية:',
+    `البريد: ${user.email || 'غير محدد'}`,
+    `جوجل درايف: ${user.driveLinked ? 'مربوط' : 'غير مربوط'}`,
+    `المجلد الافتراضي: ${s.defaultFolderName || 'ملفات تليجرام'}`,
+    `الترتيب التلقائي: ${s.autoCategorize ? 'مفعّل' : 'متوقف'}`,
+    `تجنب التكرار: ${s.skipDuplicates ? 'مفعّل' : 'متوقف'}`,
+  ].join('\n');
+
+  const replyMarkup = {
+    inline_keyboard: [
+      [
+        {
+          text: s.autoCategorize ? 'إيقاف الترتيب التلقائي' : 'تفعيل الترتيب التلقائي',
+          callback_data: 'toggle_auto',
+        },
+        {
+          text: s.skipDuplicates ? 'إيقاف تجنب التكرار' : 'تفعيل تجنب التكرار',
+          callback_data: 'toggle_dup',
+        },
+      ],
+      [
+        {
+          text: user.driveLinked ? 'تغيير حساب جوجل ودرايف' : 'ربط حساب جوجل ودرايف',
+          url: buildBotLinkUrl(chatId, username),
+        },
+      ],
+    ],
+  };
+  return { text, replyMarkup };
+}
+
+async function syncBotCommandsMenu(): Promise<void> {
+  await telegramBotApi('setMyCommands', {
+    commands: [
+      { command: 'start', description: 'ربط الحساب والبدء' },
+      { command: 'settings', description: 'عرض الإعدادات المهمة' },
+      { command: 'active', description: 'العمليات الجارية' },
+    ],
+  }).catch(() => {});
 }
 
 export function getBotUsername(): string | null {
@@ -172,6 +224,7 @@ export async function initTelegramForWorker(keepWebhook: boolean = false): Promi
   const me = await telegramBotApi<any>('getMe');
   botUsername = me?.username || null;
   console.log(`[Telegram Worker] Connected as @${botUsername}`);
+  await syncBotCommandsMenu();
 
   if (!keepWebhook) {
     await telegramBotApi('deleteWebhook', { drop_pending_updates: false }).catch(() => {});
@@ -302,6 +355,24 @@ async function handleUpdate(
     await telegramBotApi('answerCallbackQuery', { callback_query_id: cq.id }).catch(() => {});
     if (data.startsWith('cancel_') && chatId) {
       await onCancelCallback(data.slice('cancel_'.length), chatId);
+    } else if ((data === 'toggle_auto' || data === 'toggle_dup') && chatId) {
+      const user = await getUserByTelegramChatId(chatId);
+      if (user) {
+        const nextSettings = {
+          ...user.settings,
+          autoCategorize: data === 'toggle_auto' ? !user.settings.autoCategorize : user.settings.autoCategorize,
+          skipDuplicates: data === 'toggle_dup' ? !user.settings.skipDuplicates : user.settings.skipDuplicates,
+        };
+        await updateUserFields(user.uid, { settings: nextSettings });
+        user.settings = nextSettings;
+        const view = buildSettingsMessage(user, chatId, cq.from?.username || user.telegramUsername);
+        const msgId = Number(cq.message?.message_id || 0);
+        if (msgId) {
+          await editBotText(chatId, msgId, view.text, view.replyMarkup);
+        } else {
+          await sendBotText(chatId, view.text, view.replyMarkup);
+        }
+      }
     }
     return;
   }
@@ -329,14 +400,59 @@ async function handleUpdate(
     }
 
     const existing = await getUserByTelegramChatId(chatId);
-    await sendBotText(chatId, existing ? AR.bot.welcomeLinked : AR.bot.welcomeNotLinked);
+    const linkUrl = buildBotLinkUrl(chatId, msg.from?.username);
+    if (existing) {
+      const summary = [
+        'حسابك مربوط وجاهز.',
+        `البريد: ${existing.email}`,
+        `جوجل درايف: ${existing.driveLinked ? 'مربوط' : 'غير مربوط'}`,
+        'أرسل أو حوّل أي ملف هنا ليُحفظ مباشرة في درايف.',
+      ].join('\n');
+      await sendBotText(chatId, summary, {
+        inline_keyboard: [[{ text: 'تغيير حساب جوجل ودرايف', url: linkUrl }]],
+      });
+    } else {
+      await sendBotText(
+        chatId,
+        'مرحباً بك في ناقل. اضغط الزر أدناه لربط حسابك في جوجل ودرايف مباشرة من هنا، أو اربطه عبر التطبيق.',
+        {
+          inline_keyboard: [[{ text: 'ربط حساب جوجل ودرايف', url: linkUrl }]],
+        }
+      );
+    }
     return;
   }
 
   // 2. Identify user bound to this shared bot chat
   const user = await getUserByTelegramChatId(chatId);
   if (!user) {
-    await sendBotText(chatId, AR.bot.welcomeNotLinked);
+    const linkUrl = buildBotLinkUrl(chatId, msg.from?.username);
+    await sendBotText(
+      chatId,
+      'حسابك غير مربوط بعد. اضغط الزر أدناه لربط حسابك في جوجل ودرايف مباشرة.',
+      {
+        inline_keyboard: [[{ text: 'ربط حساب جوجل ودرايف', url: linkUrl }]],
+      }
+    );
+    return;
+  }
+
+  // 2b. Essential bot commands: /settings & /active
+  if (text.startsWith('/settings')) {
+    const view = buildSettingsMessage(user, chatId, msg.from?.username || user.telegramUsername);
+    await sendBotText(chatId, view.text, view.replyMarkup);
+    return;
+  }
+
+  if (text.startsWith('/active')) {
+    const queued = await listQueuedJobs(30);
+    const mine = queued.filter((j) => j.uid === user.uid);
+    if (mine.length === 0) {
+      await sendBotText(chatId, 'لا توجد عمليات في الانتظار حالياً.');
+    } else {
+      const lines = mine.slice(0, 10).map((j, i) => `${i + 1}. ${j.fileName}`);
+      await sendBotText(chatId, `العمليات الجارية (${mine.length}):\n${lines.join('\n')}`);
+    }
     return;
   }
 

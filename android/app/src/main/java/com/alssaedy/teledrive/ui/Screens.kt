@@ -501,7 +501,19 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    StatusDotLabel("درايف", state.profile.driveLinked)
+                    Column(modifier = Modifier.weight(1f)) {
+                        StatusDotLabel("درايف", state.profile.driveLinked)
+                        if (state.profile.driveLinked && state.profile.email.isNotBlank()) {
+                            Text(
+                                text = state.profile.email,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                    }
                     TextButton(
                         onClick = if (state.profile.driveLinked) onUnlinkDrive else onLinkDrive,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
@@ -515,7 +527,20 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    StatusDotLabel("تليجرام", state.profile.telegramLinked)
+                    Column(modifier = Modifier.weight(1f)) {
+                        StatusDotLabel("تليجرام", state.profile.telegramLinked)
+                        val tgHandle = state.profile.telegramUsername?.takeIf { it.isNotBlank() }
+                        if (state.profile.telegramLinked && tgHandle != null) {
+                            Text(
+                                text = "@$tgHandle",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                    }
                     TextButton(
                         onClick = onLinkTelegram,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
