@@ -435,7 +435,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         expectedBytes = stream.estimatedBytes,
                         authToken = null,
                         userAgent = stream.userAgent,
-                        audioUrl = stream.audioUrl
+                        audioUrl = stream.audioUrl,
+                        fallbackUrl = stream.fallbackUrl
                     )
                     _state.update {
                         it.copy(
@@ -497,7 +498,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         expectedBytes: Long,
         authToken: String?,
         userAgent: String?,
-        audioUrl: String? = null
+        audioUrl: String? = null,
+        fallbackUrl: String? = null
     ) {
         val cleanName = title.replace(Regex("[^\\p{L}\\p{N}\\s._-]"), "").trim().ifBlank { "media" }
         val finalName = if (cleanName.contains('.')) cleanName else "$cleanName.$extHint"
@@ -514,6 +516,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (!audioUrl.isNullOrBlank()) {
             builder.putString(LocalDownloadWorker.KEY_AUDIO_URL, audioUrl)
+        }
+        if (!fallbackUrl.isNullOrBlank()) {
+            builder.putString(LocalDownloadWorker.KEY_FALLBACK_URL, fallbackUrl)
         }
         val req = OneTimeWorkRequestBuilder<LocalDownloadWorker>()
             .addTag(LocalDownloadWorker.TAG_LOCAL_DOWNLOAD)

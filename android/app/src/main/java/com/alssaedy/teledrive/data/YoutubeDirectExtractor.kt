@@ -26,7 +26,8 @@ data class ExtractedYoutubeStream(
     val mimeType: String,
     val estimatedBytes: Long,
     val userAgent: String,
-    val audioUrl: String? = null
+    val audioUrl: String? = null,
+    val fallbackUrl: String? = null
 )
 
 private class OkHttpNewPipeDownloader(private val client: OkHttpClient) : Downloader() {
@@ -313,6 +314,7 @@ class YoutubeDirectExtractor {
                     ?: ((adaptivePick.itagItem?.bitrate?.toLong() ?: 0L) * durationSec / 8L).coerceAtLeast(0L)
                 val aEst = bestMp4Audio.itagItem?.contentLength?.takeIf { it > 0L }
                     ?: ((bestMp4Audio.averageBitrate.toLong() * 1000L * durationSec) / 8L).coerceAtLeast(0L)
+                val fallbackMuxed = muxed.firstOrNull()?.content
                 return@runCatching ExtractedYoutubeStream(
                     title = rawTitle,
                     directUrl = adaptivePick.content,
@@ -320,7 +322,8 @@ class YoutubeDirectExtractor {
                     mimeType = "video/mp4",
                     estimatedBytes = vEst + aEst,
                     userAgent = OkHttpNewPipeDownloader.USER_AGENT,
-                    audioUrl = bestMp4Audio.content
+                    audioUrl = bestMp4Audio.content,
+                    fallbackUrl = fallbackMuxed
                 )
             }
             null

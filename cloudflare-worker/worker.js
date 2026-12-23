@@ -918,8 +918,11 @@ export default {
     try {
       // Public endpoints
       if (request.method === 'GET' && path === '/health') {
+        const edgeBotReady = Boolean(await getBotToken(env).catch(() => ''));
         return jsonResp({
           ok: true,
+          ver: '1.2.12',
+          edgeBotReady,
           mode: 'github-actions-bridge',
           botUsername: (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim(),
         });
@@ -1094,22 +1097,27 @@ export default {
         if (!rawBody || rawBody.length > 60000) {
           return jsonResp({ ok: true, skipped: true });
         }
+        let parsed = null;
+        try {
+          parsed = JSON.parse(rawBody);
+        } catch {
+          return jsonResp({ ok: true, invalid: true });
+        }
+        try {
+          const handledFast = await handleTelegramInteractiveOnEdge(parsed, env, url.origin);
+          if (handledFast) {
+            return jsonResp({ ok: true, edge: true });
+          }
+        } catch {}
         ctx.waitUntil(
           (async () => {
             try {
-              const parsed = JSON.parse(rawBody);
-              const handledFast = await handleTelegramInteractiveOnEdge(parsed, env, url.origin);
-              if (handledFast) {
-                return;
-              }
               const queuedDirectly = await ingestTelegramUpdateInFirestore(parsed, env);
               if (queuedDirectly) {
                 await dispatchCloudWorker(env, { max_minutes: '180' });
                 return;
               }
-            } catch {
-              // Fall back to worker-side handling below
-            }
+            } catch {}
             await dispatchCloudWorker(env, { telegram_update: rawBody, max_minutes: '180' });
           })()
         );

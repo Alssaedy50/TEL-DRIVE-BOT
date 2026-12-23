@@ -49,6 +49,7 @@ class LocalDownloadWorker(
     override suspend fun doWork(): Result {
         val url = inputData.getString(KEY_URL) ?: return failWith("رابط التحميل غير صالح.")
         val audioUrl = inputData.getString(KEY_AUDIO_URL)?.takeIf { it.isNotBlank() }
+        val fallbackUrl = inputData.getString(KEY_FALLBACK_URL)?.takeIf { it.isNotBlank() }
         val fileName = inputData.getString(KEY_FILE_NAME) ?: "media_${System.currentTimeMillis()}.mp4"
         val mimeType = inputData.getString(KEY_MIME_TYPE) ?: "application/octet-stream"
         val expectedBytes = inputData.getLong(KEY_TOTAL_BYTES, 0L)
@@ -60,7 +61,12 @@ class LocalDownloadWorker(
         runCatching { setForeground(createForegroundInfo(fileName, 0, 0L, expectedBytes)) }
 
         return if (audioUrl != null) {
-            downloadAndMuxVideoAudio(url, audioUrl, fileName, expectedBytes, userAgent)
+            val res = downloadAndMuxVideoAudio(url, audioUrl, fileName, expectedBytes, userAgent)
+            if (res is Result.Failure && !fallbackUrl.isNullOrBlank() && !isStopped) {
+                downloadSingleStream(fallbackUrl, fileName, "video/mp4", expectedBytes, null, userAgent)
+            } else {
+                res
+            }
         } else {
             downloadSingleStream(url, fileName, mimeType, expectedBytes, authToken, userAgent)
         }
@@ -240,29 +246,48 @@ class LocalDownloadWorker(
             val dstAudioTrack = muxer.addTrack(audioFormat)
             muxer.start()
 
-            val buffer = ByteBuffer.allocate(1024 * 1024)
+            val maxBuf = maxOf(
+                runCatching { videoFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) }.getOrDefault(0),
+                runCatching { audioFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) }.getOrDefault(0),
+                2 * 1024 * 1024
+            )
+            val buffer = ByteBuffer.allocate(maxBuf)
             val info = MediaCodec.BufferInfo()
 
             videoExtractor.selectTrack(videoTrackSrc)
+            var lastVideoPts = -1L
             while (true) {
                 if (isStopped) throw IOException("CANCELLED_BY_USER")
+                buffer.clear()
                 info.offset = 0
                 info.size = videoExtractor.readSampleData(buffer, 0)
                 if (info.size < 0) break
-                info.presentationTimeUs = videoExtractor.sampleTime
-                info.flags = videoExtractor.sampleFlags
+                val rawPts = videoExtractor.sampleTime.coerceAtLeast(0L)
+                val pts = if (rawPts < lastVideoPts) lastVideoPts else rawPts
+                lastVideoPts = pts
+                info.presentationTimeUs = pts
+                info.flags = if ((videoExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else 0
                 muxer.writeSampleData(dstVideoTrack, buffer, info)
                 videoExtractor.advance()
             }
 
             audioExtractor.selectTrack(audioTrackSrc)
+            var lastAudioPts = -1L
             while (true) {
                 if (isStopped) throw IOException("CANCELLED_BY_USER")
+                buffer.clear()
                 info.offset = 0
                 info.size = audioExtractor.readSampleData(buffer, 0)
                 if (info.size < 0) break
-                info.presentationTimeUs = audioExtractor.sampleTime
-                info.flags = audioExtractor.sampleFlags
+                val rawPts = audioExtractor.sampleTime.coerceAtLeast(0L)
+                val pts = if (rawPts < lastAudioPts) lastAudioPts else rawPts
+                lastAudioPts = pts
+                info.presentationTimeUs = pts
+                info.flags = if ((audioExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else 0
                 muxer.writeSampleData(dstAudioTrack, buffer, info)
                 audioExtractor.advance()
             }
@@ -384,7 +409,7 @@ class LocalDownloadWorker(
             msg.contains("HTTP_403") -> "رفض المصدر التحميل المباشر (403)، جرّب جودة أخرى."
             msg.contains("HTTP_404") -> "الملف غير موجود أو انتهت صلاحية الرابط."
             msg.contains("HTTP_401") -> "انتهت الجلسة، أعد المحاولة."
-            else -> "تعذّر حفظ الملف على الهاتف، تحقق من الاتصال وحاول مجدداً."
+            else -> "تعذّر حفظ الملف على الهاتف (${err.javaClass.simpleName}: ${msg.take(45)})."
         }
     }
 
@@ -447,6 +472,7 @@ class LocalDownloadWorker(
         const val TAG_LOCAL_DOWNLOAD = "naqel_local_dl"
         const val KEY_URL = "url"
         const val KEY_AUDIO_URL = "audio_url"
+        const val KEY_FALLBACK_URL = "fallback_url"
         const val KEY_FILE_NAME = "file_name"
         const val KEY_MIME_TYPE = "mime_type"
         const val KEY_AUTH_TOKEN = "auth_token"
