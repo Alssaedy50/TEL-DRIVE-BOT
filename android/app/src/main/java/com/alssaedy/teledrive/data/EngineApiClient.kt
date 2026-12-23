@@ -483,7 +483,7 @@ class EngineApiClient(context: Context? = null) {
             "تم إرسال الملف إلى محادثتك في تليجرام مباشرة."
         } else {
             val (driveFileId, _) = uploadLocalUriToDrive(context, uriStr, fileName, effectiveMime, null)
-            sendDriveFileToTelegram(driveFileId, fileName, effectiveMime, bytes.size.toLong())
+            sendDriveFileToTelegram(DriveFileItem(id = driveFileId, name = fileName, mimeType = effectiveMime, size = bytes.size.toLong()))
             "تم رفع الملف الكبير إلى درايف وإدراجه للإرسال إلى تليجرام."
         }
     }
