@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alssaedy.teledrive.BuildConfig
 import com.alssaedy.teledrive.data.DriveFileItem
 import com.alssaedy.teledrive.data.DriveFolder
 import com.alssaedy.teledrive.data.MediaFormatOption
@@ -1920,6 +1921,18 @@ fun SettingsScreen(
                 Spacer(Modifier.width(6.dp))
                 Text(ArabicText.BTN_SIGN_OUT, fontSize = 13.sp)
             }
+        }
+
+        item {
+            Text(
+                text = "ناقل • الإصدار ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+            )
         }
     }
 }

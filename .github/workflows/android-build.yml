@@ -47,6 +47,26 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Read App Version from Gradle
+        id: appver
+        run: |
+          VERSION_NAME=$(grep -E 'versionName\s*=' android/app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -E 'versionCode\s*=' android/app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]//g')
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Detected App Version: v${VERSION_NAME} (code ${VERSION_CODE})"
+
+      - name: Ensure Persistent Release Keystore
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          TOKEN_ENCRYPTION_KEY: ${{ secrets.TOKEN_ENCRYPTION_KEY }}
+        run: node android/scripts/ensure-keystore.mjs
+
       - name: Ensure Android SDK 35
         run: |
           echo "ANDROID_HOME=${ANDROID_HOME}"
@@ -65,27 +85,23 @@ jobs:
       - name: Prepare APK asset
         run: |
           mkdir -p release-assets
-          cp android/app/build/outputs/apk/release/app-release.apk release-assets/Naqel-v1.2.1-release.apk
+          cp android/app/build/outputs/apk/release/app-release.apk "release-assets/Naqel-v${{ steps.appver.outputs.version_name }}.apk"
           ls -lh release-assets/
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Naqel-APK
-          path: release-assets/Naqel-v1.2.1-release.apk
+          name: Naqel-v${{ steps.appver.outputs.version_name }}
+          path: release-assets/Naqel-v${{ steps.appver.outputs.version_name }}.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.1-b${{ github.run_number }}
-          name: ناقل (Naqel) v1.2.1 Release #${{ github.run_number }}
+          tag_name: v${{ steps.appver.outputs.version_name }}
+          name: ناقل (Naqel) v${{ steps.appver.outputs.version_name }}
           body: |
-            إصدار **ناقل v1.2.1** المضغوط بـ R8 مع:
-            - أيقونة تطبيق احترافية مخصصة.
-            - تهيئة تلقائية لخدمات Firebase ومعرف جوجل OAuth.
-            - إعداد رابط الخدمة السحابية وفحص الاتصال مباشرة من داخل قسم الإعدادات.
-            - طلب إذن الإشعارات تلقائياً على أندرويد 13 فأحدث.
-          files: release-assets/Naqel-v1.2.1-release.apk
+            إصدار **ناقل v${{ steps.appver.outputs.version_name }}** (رقم البناء ${{ steps.appver.outputs.version_code }}) موقّع بمفتاح دائم يدعم التحديث المباشر فوق النسخ السابقة.
+          files: release-assets/Naqel-v${{ steps.appver.outputs.version_name }}.apk
           make_latest: "true"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

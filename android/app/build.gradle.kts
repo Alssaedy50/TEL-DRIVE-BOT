@@ -17,8 +17,8 @@ android {
         applicationId = "com.alssaedy.teledrive"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.2.9"
+        versionCode = 13
+        versionName = "1.2.10"
 
         // Can also be updated live from inside the app Settings -> Server URL
         buildConfigField("String", "API_BASE_URL", "\"https://tel-drive-botapp.vercel.app\"")
@@ -31,11 +31,28 @@ android {
         buildConfigField("String", "FIREBASE_STORAGE_BUCKET", "\"gen-lang-client-0262467357.firebasestorage.app\"")
     }
 
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("NAQEL_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("NAQEL_KEYSTORE_PASS")
+                keyAlias = System.getenv("NAQEL_KEY_ALIAS") ?: "naqel"
+                keyPassword = System.getenv("NAQEL_KEY_PASS") ?: System.getenv("NAQEL_KEYSTORE_PASS")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            val relKsPath = System.getenv("NAQEL_KEYSTORE_PATH")
+            signingConfig = if (!relKsPath.isNullOrBlank() && file(relKsPath).exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
