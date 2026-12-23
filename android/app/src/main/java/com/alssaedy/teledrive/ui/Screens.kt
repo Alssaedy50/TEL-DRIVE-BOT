@@ -27,6 +27,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -1443,12 +1447,147 @@ fun SettingsScreen(
     var serverUrlInput by remember(state.serverUrl) { mutableStateOf(state.serverUrl) }
     var showYoutubeSetup by remember { mutableStateOf(false) }
     var showWebLogin by remember { mutableStateOf(false) }
+    var webLoginUrl by remember { mutableStateOf("https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fm.youtube.com%2F") }
+    var cookieCaptureError by remember { mutableStateOf<String?>(null) }
     var manualCookiesInput by remember { mutableStateOf("") }
     val settings = state.profile.settings
 
-    if (showYoutubeSetup) {
+    if (showYoutubeSetup && showWebLogin) {
+        Dialog(
+            onDismissRequest = {
+                showYoutubeSetup = false
+                showWebLogin = false
+                cookieCaptureError = null
+            },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = CardDark,
+                border = BorderStroke(1.dp, CardBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 18.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "تسجيل الدخول في يوتيوب (للمشرف)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        TextButton(onClick = {
+                            showWebLogin = false
+                            cookieCaptureError = null
+                        }) {
+                            Text("رجوع", color = TextMuted, fontSize = 12.sp)
+                        }
+                    }
+                    Text(
+                        "سجّل الدخول بحساب جوجل ثانوي داخل الصفحة بالأسفل حتى تظهر صورتك في يوتيوب، ثم اضغط «التقاط الكوكيز».",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        fontSize = 11.5.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                cookieCaptureError = null
+                                webLoginUrl = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fm.youtube.com%2F"
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, AccentPillBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BrandBlue),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f).height(34.dp)
+                        ) {
+                            Text("صفحة تسجيل الدخول", fontSize = 11.5.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                cookieCaptureError = null
+                                webLoginUrl = "https://m.youtube.com/"
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, CardBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextSecondary),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f).height(34.dp)
+                        ) {
+                            Text("الرئيسية في يوتيوب", fontSize = 11.5.sp)
+                        }
+                    }
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(430.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White)
+                        ) {
+                            YoutubeCookieWebView(targetUrl = webLoginUrl)
+                        }
+                    }
+                    if (!cookieCaptureError.isNullOrBlank()) {
+                        Text(
+                            cookieCaptureError!!,
+                            color = StatusRed,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            val cm = CookieManager.getInstance()
+                            cm.flush()
+                            val raw = cm.getCookie("https://www.youtube.com").orEmpty()
+                            val mRaw = cm.getCookie("https://m.youtube.com").orEmpty()
+                            val map = linkedMapOf<String, String>()
+                            listOf(raw, mRaw).filter { it.isNotBlank() }.forEach { chunk ->
+                                chunk.split(";").map { it.trim() }.filter { it.contains("=") }.forEach { kv ->
+                                    val k = kv.substringBefore("=").trim()
+                                    val v = kv.substringAfter("=").trim()
+                                    if (k.isNotEmpty() && v.isNotEmpty()) map[k] = v
+                                }
+                            }
+                            val authKeys = setOf("LOGIN_INFO", "SAPISID", "__Secure-3PAPISID", "SID")
+                            val isLoggedIn = map.keys.any { it in authKeys }
+                            if (!isLoggedIn) {
+                                cookieCaptureError = "لم يتم تسجيل الدخول بعد! سجّل الدخول بحساب جوجل داخل الصفحة أعلاه أولاً ثم أعد المحاولة."
+                            } else {
+                                val netscape = buildString {
+                                    appendLine("# Netscape HTTP Cookie File")
+                                    map.forEach { (k, v) ->
+                                        appendLine(".youtube.com	TRUE	/	TRUE	2147483647	$k	$v")
+                                    }
+                                }
+                                cookieCaptureError = null
+                                onSaveYoutubeCookies(netscape)
+                                showYoutubeSetup = false
+                                showWebLogin = false
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color(0xFF06131D)),
+                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                    ) {
+                        Text("التقاط الكوكيز وحفظها الآن", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    } else if (showYoutubeSetup) {
         AlertDialog(
-            onDismissRequest = { showYoutubeSetup = false; showWebLogin = false },
+            onDismissRequest = { showYoutubeSetup = false; showWebLogin = false; cookieCaptureError = null },
             containerColor = CardDark,
             title = { Text("تفعيل يوتيوب السحابي (احتياطي)", style = MaterialTheme.typography.titleMedium, color = TextPrimary) },
             text = {
@@ -1458,81 +1597,47 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
-                    if (showWebLogin) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(300.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                        ) {
-                            YoutubeCookieWebView()
-                        }
+                    OutlinedButton(
+                        onClick = {
+                            cookieCaptureError = null
+                            webLoginUrl = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fm.youtube.com%2F"
+                            showWebLogin = true
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, AccentPillBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = AccentPillBg.copy(alpha = 0.5f), contentColor = BrandBlue),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("فتح صفحة تسجيل الدخول في يوتيوب", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedTextField(
+                        value = manualCookiesInput,
+                        onValueChange = { manualCookiesInput = it },
+                        placeholder = { Text("أو الصق محتوى cookies.txt هنا...", fontSize = 11.5.sp, color = TextMuted) },
+                        maxLines = 4,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = AccentPillBorder,
+                            unfocusedBorderColor = CardBorder,
+                            focusedContainerColor = CardElevated,
+                            unfocusedContainerColor = CardElevated,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (manualCookiesInput.trim().contains("youtube.com")) {
                         Button(
                             onClick = {
-                                val raw = CookieManager.getInstance().getCookie("https://www.youtube.com").orEmpty()
-                                val mRaw = CookieManager.getInstance().getCookie("https://m.youtube.com").orEmpty()
-                                val merged = listOf(raw, mRaw).filter { it.isNotBlank() }.joinToString("; ")
-                                if (merged.isNotBlank()) {
-                                    val netscape = buildString {
-                                        appendLine("# Netscape HTTP Cookie File")
-                                        merged.split(";").map { it.trim() }.filter { it.contains("=") }.forEach { kv ->
-                                            val k = kv.substringBefore("=").trim()
-                                            val v = kv.substringAfter("=").trim()
-                                            if (k.isNotEmpty()) {
-                                                appendLine(".youtube.com	TRUE	/	TRUE	2147483647	$k	$v")
-                                            }
-                                        }
-                                    }
-                                    onSaveYoutubeCookies(netscape)
-                                    showYoutubeSetup = false
-                                    showWebLogin = false
-                                }
+                                onSaveYoutubeCookies(manualCookiesInput.trim())
+                                manualCookiesInput = ""
+                                showYoutubeSetup = false
                             },
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color(0xFF06131D)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("التقاط الكوكيز وحفظها الآن", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = { showWebLogin = true },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, AccentPillBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(containerColor = AccentPillBg.copy(alpha = 0.5f), contentColor = BrandBlue),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("فتح يوتيوب لتسجيل الدخول المدمج", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        OutlinedTextField(
-                            value = manualCookiesInput,
-                            onValueChange = { manualCookiesInput = it },
-                            placeholder = { Text("أو الصق محتوى cookies.txt هنا...", fontSize = 11.5.sp, color = TextMuted) },
-                            maxLines = 4,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentPillBorder,
-                                unfocusedBorderColor = CardBorder,
-                                focusedContainerColor = CardElevated,
-                                unfocusedContainerColor = CardElevated,
-                                focusedTextColor = TextPrimary,
-                                unfocusedTextColor = TextPrimary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        if (manualCookiesInput.trim().contains("youtube.com")) {
-                            Button(
-                                onClick = {
-                                    onSaveYoutubeCookies(manualCookiesInput.trim())
-                                    manualCookiesInput = ""
-                                    showYoutubeSetup = false
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color(0xFF06131D)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("حفظ النص", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                            }
+                            Text("حفظ النص", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                         }
                     }
                 }
@@ -1610,10 +1715,11 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         StatusDotLabel("درايف", state.profile.driveLinked)
-                        if (state.profile.email.isNotBlank()) {
+                        val driveDisplayEmail = state.profile.driveEmail.ifBlank { state.profile.email }
+                        if (state.profile.driveLinked && driveDisplayEmail.isNotBlank()) {
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                state.profile.email,
+                                driveDisplayEmail,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextMuted,
                                 maxLines = 1,
@@ -1876,18 +1982,28 @@ private fun StatusDotLabel(label: String, connected: Boolean) {
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun YoutubeCookieWebView() {
+private fun YoutubeCookieWebView(targetUrl: String) {
+    var lastLoaded by remember { mutableStateOf("") }
     AndroidView(
         factory = { ctx ->
             WebView(ctx).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
                 settings.userAgentString =
                     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 webViewClient = WebViewClient()
-                loadUrl("https://m.youtube.com")
+                lastLoaded = targetUrl
+                loadUrl(targetUrl)
+            }
+        },
+        update = { wv ->
+            if (lastLoaded != targetUrl) {
+                lastLoaded = targetUrl
+                wv.loadUrl(targetUrl)
             }
         },
         modifier = Modifier.fillMaxSize()

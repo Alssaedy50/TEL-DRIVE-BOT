@@ -1,7 +1,9 @@
 import crypto from 'crypto';
 import { CONFIG } from './config.js';
+import { encryptSecret } from './crypto.js';
 import {
   initFirebaseAdmin,
+  saveBotRuntimeToken,
   resolveFirestoreDatabase,
   listQueuedJobs,
   getJobById,
@@ -130,6 +132,9 @@ async function main(): Promise<void> {
   }
 
   initFirebaseAdmin();
+  if (CONFIG.telegramBotToken) {
+    await saveBotRuntimeToken(encryptSecret(CONFIG.telegramBotToken));
+  }
   const dbId = await resolveFirestoreDatabase();
   console.log(`[Worker] Firebase Admin initialized (Firestore DB: ${dbId}).`);
 

@@ -311,3 +311,12 @@ export async function getYoutubeCookiesFromConfig(): Promise<string | null> {
     return null;
   }
 }
+
+export async function saveBotRuntimeToken(botTokenEnc: string): Promise<void> {
+  try {
+    await getDb().collection('config').doc('bot_runtime').set(
+      { botTokenEnc, updatedAt: Date.now() },
+      { merge: true }
+    );
+  } catch {}
+}

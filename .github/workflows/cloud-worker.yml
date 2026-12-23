@@ -68,6 +68,24 @@ jobs:
           ffmpeg -version | head -n 1
           "$HOME/.local/bin/yt-dlp" --version || yt-dlp --version
 
+      - name: Start bgutil PO Token HTTP server (port 4416)
+        if: steps.secrets_check.outputs.ready == 'true'
+        continue-on-error: true
+        run: |
+          git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /tmp/bgutil-pot || exit 0
+          cd /tmp/bgutil-pot/server
+          npm ci --silent || npm install --silent
+          npx tsc || npm run build || true
+          nohup node build/main.js > /tmp/bgutil-pot.log 2>&1 &
+          for i in $(seq 1 15); do
+            if curl -sf http://127.0.0.1:4416/ping >/dev/null 2>&1; then
+              echo "bgutil PO Token server is UP on 127.0.0.1:4416"
+              break
+            fi
+            sleep 1
+          done
+          head -n 20 /tmp/bgutil-pot.log || true
+
       - name: Install dependencies and build cloud-engine
         if: steps.secrets_check.outputs.ready == 'true'
         working-directory: cloud-engine

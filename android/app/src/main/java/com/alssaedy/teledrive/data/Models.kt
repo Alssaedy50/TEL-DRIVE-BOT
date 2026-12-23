@@ -12,6 +12,7 @@ data class UserSettings(
 data class AccountProfile(
     val uid: String = "",
     val email: String = "",
+    val driveEmail: String = "",
     val displayName: String = "",
     val isAdmin: Boolean = false,
     val driveLinked: Boolean = false,

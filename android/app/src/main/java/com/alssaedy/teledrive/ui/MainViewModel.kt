@@ -446,7 +446,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     return@launch
                 }
-                _state.update { it.copy(isBusy = false) }
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        messageAr = "تعذّر استخراج رابط التحميل المباشر من يوتيوب على الهاتف حالياً. جرّب جودة أخرى (مثل 360 أو صوت فقط) أو أعد المحاولة."
+                    )
+                }
+                return@launch
             }
         }
 

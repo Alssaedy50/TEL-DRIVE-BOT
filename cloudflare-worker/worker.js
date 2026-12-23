@@ -642,6 +642,246 @@ function detectPlatformAr(urlStr) {
   return 'رابط وسائط';
 }
 
+
+async function getBotToken(env) {
+  if (env.TELEGRAM_BOT_TOKEN && String(env.TELEGRAM_BOT_TOKEN).trim()) {
+    return String(env.TELEGRAM_BOT_TOKEN).trim();
+  }
+  try {
+    const cfg = await fsGet(env, 'config/bot_runtime');
+    if (cfg && cfg.botTokenEnc) {
+      const dec = await decryptSecret(cfg.botTokenEnc, env);
+      if (dec) return dec.trim();
+    }
+  } catch {}
+  return '';
+}
+
+async function tgApi(botToken, method, payload) {
+  const res = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return res.json().catch(() => ({}));
+}
+
+function buildEdgeSettingsView(user, origin, chatId, username) {
+  const s = user.settings || DEFAULT_USER_SETTINGS;
+  const uParam = username ? `&tg_user=${encodeURIComponent(username)}` : '';
+  const linkUrl = `${origin}/auth/google/start?tg_chat=${chatId}${uParam}`;
+  const text = [
+    'الإعدادات الحالية:',
+    `حساب درايف: ${user.driveEmail || user.email || 'غير محدد'}`,
+    `جوجل درايف: ${user.driveLinked ? 'مربوط' : 'غير مربوط'}`,
+    `المجلد الافتراضي: ${s.defaultFolderName || 'ملفات تليجرام'}`,
+    `الترتيب التلقائي: ${s.autoCategorize ? 'مفعّل' : 'متوقف'}`,
+    `تجنب التكرار: ${s.skipDuplicates ? 'مفعّل' : 'متوقف'}`,
+  ].join('\n');
+  const reply_markup = {
+    inline_keyboard: [
+      [
+        { text: s.autoCategorize ? 'إيقاف الترتيب التلقائي' : 'تفعيل الترتيب التلقائي', callback_data: 'toggle_auto' },
+        { text: s.skipDuplicates ? 'إيقاف تجنب التكرار' : 'تفعيل تجنب التكرار', callback_data: 'toggle_dup' },
+      ],
+      [{ text: 'اختيار مجلد الحفظ في درايف', callback_data: 'pick_folder' }],
+      [{ text: 'تغيير حساب جوجل ودرايف', url: linkUrl }],
+    ],
+  };
+  return { text, reply_markup };
+}
+
+async function handleTelegramInteractiveOnEdge(update, env, origin) {
+  const botToken = await getBotToken(env);
+  if (!botToken) return false;
+
+  if (update.callback_query) {
+    const cq = update.callback_query;
+    const data = String(cq.data || '');
+    const chatId = Number(cq.message?.chat?.id || 0);
+    const msgId = Number(cq.message?.message_id || 0);
+    await tgApi(botToken, 'answerCallbackQuery', { callback_query_id: cq.id }).catch(() => {});
+    if (!chatId) return true;
+
+    const user = await fsFindUserByTelegramChatId(env, chatId);
+    if (!user) return true;
+
+    if (data === 'toggle_auto' || data === 'toggle_dup') {
+      const s = user.settings || DEFAULT_USER_SETTINGS;
+      const nextSettings = {
+        ...s,
+        autoCategorize: data === 'toggle_auto' ? !s.autoCategorize : Boolean(s.autoCategorize),
+        skipDuplicates: data === 'toggle_dup' ? !s.skipDuplicates : Boolean(s.skipDuplicates),
+      };
+      await fsSet(env, `users/${user.uid}`, { settings: nextSettings, updatedAt: Date.now() }, true);
+      user.settings = nextSettings;
+      const view = buildEdgeSettingsView(user, origin, chatId, cq.from?.username || user.telegramUsername);
+      await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+        chat_id: chatId,
+        ...(msgId ? { message_id: msgId } : {}),
+        text: view.text,
+        reply_markup: view.reply_markup,
+      });
+      return true;
+    }
+
+    if (data === 'pick_folder') {
+      if (!user.driveLinked) {
+        await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: 'اربط حساب جوجل درايف أولاً.' });
+        return true;
+      }
+      try {
+        const accessToken = await getValidDriveAccessToken(user, env);
+        const q = encodeURIComponent("'root' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false");
+        const r = await fetch(
+          `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&orderBy=modifiedTime%20desc&pageSize=12`,
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        );
+        const d = await r.json().catch(() => ({}));
+        const folders = Array.isArray(d.files) ? d.files : [];
+        if (folders.length === 0) {
+          await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: 'لا توجد مجلدات في درايف بعد. أنشئ مجلداً من التطبيق أولاً.' });
+        } else {
+          const rows = folders.map((f) => [
+            {
+              text: ((user.settings?.defaultFolderId === f.id) ? '✅ ' : '📁 ') + String(f.name || '').slice(0, 32),
+              callback_data: `set_folder_${f.id}`,
+            },
+          ]);
+          await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+            chat_id: chatId,
+            ...(msgId ? { message_id: msgId } : {}),
+            text: 'اختر المجلد الذي تُحفظ فيه الملفات المحوّلة من تليجرام:',
+            reply_markup: { inline_keyboard: rows },
+          });
+        }
+      } catch {
+        await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: 'تعذّر جلب مجلدات درايف حالياً.' });
+      }
+      return true;
+    }
+
+    if (data.startsWith('set_folder_')) {
+      const folderId = data.slice('set_folder_'.length);
+      let folderName = user.settings?.defaultFolderName || 'ملفات تليجرام';
+      try {
+        const accessToken = await getValidDriveAccessToken(user, env);
+        const r = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}?fields=name`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const meta = await r.json().catch(() => ({}));
+        if (meta.name) folderName = String(meta.name);
+      } catch {}
+      const nextSettings = {
+        ...(user.settings || DEFAULT_USER_SETTINGS),
+        defaultFolderId: folderId,
+        defaultFolderName: folderName,
+      };
+      await fsSet(env, `users/${user.uid}`, { settings: nextSettings, updatedAt: Date.now() }, true);
+      user.settings = nextSettings;
+      const view = buildEdgeSettingsView(user, origin, chatId, cq.from?.username || user.telegramUsername);
+      await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+        chat_id: chatId,
+        ...(msgId ? { message_id: msgId } : {}),
+        text: `تم تعيين المجلد: ${folderName}\n\n${view.text}`,
+        reply_markup: view.reply_markup,
+      });
+      return true;
+    }
+
+    if (data.startsWith('cancel_')) {
+      const jobId = data.slice('cancel_'.length);
+      await fsSet(env, `jobs/${jobId}`, { status: 'cancelled', updatedAt: Date.now() }, true);
+      await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: 'تم إلغاء العملية.' });
+      return true;
+    }
+    return false;
+  }
+
+  const msg = update.message;
+  if (!msg || !msg.chat?.id) return false;
+  const chatId = Number(msg.chat.id);
+  const text = String(msg.text || '').trim();
+  if (!text.startsWith('/')) return false;
+
+  const uParam = msg.from?.username ? `&tg_user=${encodeURIComponent(msg.from.username)}` : '';
+  const linkUrl = `${origin}/auth/google/start?tg_chat=${chatId}${uParam}`;
+
+  if (text.startsWith('/start')) {
+    const arg = text.split(/\s+/)[1] || '';
+    if (arg.startsWith('link_')) {
+      const tok = await fsGet(env, `telegram_link_tokens/${arg}`);
+      if (!tok || !tok.uid || Number(tok.expiresAt || 0) < Date.now()) {
+        await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: 'انتهت صلاحية رابط الربط. أعد المحاولة من التطبيق.' });
+        return true;
+      }
+      await fsSet(env, `users/${tok.uid}`, {
+        telegramChatId: chatId,
+        telegramUsername: msg.from?.username || null,
+        updatedAt: Date.now(),
+      }, true);
+      await tgApi(botToken, 'sendMessage', {
+        chat_id: chatId,
+        text: 'تم ربط حسابك بنجاح. أرسل أو حوّل أي ملف هنا ليُحفظ مباشرة في درايف حسب إعداداتك في التطبيق.',
+      });
+      return true;
+    }
+
+    const user = await fsFindUserByTelegramChatId(env, chatId);
+    if (user) {
+      const summary = [
+        'حسابك مربوط وجاهز.',
+        `حساب درايف: ${user.driveEmail || user.email}`,
+        `جوجل درايف: ${user.driveLinked ? 'مربوط' : 'غير مربوط'}`,
+        `المجلد الافتراضي: ${user.settings?.defaultFolderName || 'ملفات تليجرام'}`,
+        'أرسل أو حوّل أي ملف هنا ليُحفظ مباشرة في درايف.',
+      ].join('\n');
+      await tgApi(botToken, 'sendMessage', {
+        chat_id: chatId,
+        text: summary,
+        reply_markup: { inline_keyboard: [[{ text: 'تغيير حساب جوجل ودرايف', url: linkUrl }]] },
+      });
+    } else {
+      await tgApi(botToken, 'sendMessage', {
+        chat_id: chatId,
+        text: 'مرحباً بك في ناقل. اضغط الزر أدناه لربط حسابك في جوجل ودرايف مباشرة من هنا، أو اربطه عبر التطبيق.',
+        reply_markup: { inline_keyboard: [[{ text: 'ربط حساب جوجل ودرايف', url: linkUrl }]] },
+      });
+    }
+    return true;
+  }
+
+  const user = await fsFindUserByTelegramChatId(env, chatId);
+  if (!user) {
+    await tgApi(botToken, 'sendMessage', {
+      chat_id: chatId,
+      text: 'حسابك غير مربوط بعد. اضغط الزر أدناه لربط حسابك في جوجل ودرايف مباشرة.',
+      reply_markup: { inline_keyboard: [[{ text: 'ربط حساب جوجل ودرايف', url: linkUrl }]] },
+    });
+    return true;
+  }
+
+  if (text.startsWith('/settings')) {
+    const view = buildEdgeSettingsView(user, origin, chatId, msg.from?.username || user.telegramUsername);
+    await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: view.text, reply_markup: view.reply_markup });
+    return true;
+  }
+
+  if (text.startsWith('/active')) {
+    const jobs = await fsQueryJobsByUid(env, user.uid, 20);
+    const active = jobs.filter((j) => j.status === 'queued' || j.status === 'running');
+    if (active.length === 0) {
+      await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: 'لا توجد عمليات جارية حالياً.' });
+    } else {
+      const lines = active.slice(0, 10).map((j, i) => `${i + 1}. ${j.fileName}`);
+      await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: `العمليات الجارية (${active.length}):\n${lines.join('\n')}` });
+    }
+    return true;
+  }
+
+  return false;
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') return jsonResp({ ok: true });
@@ -754,22 +994,6 @@ export default {
           }
         }
 
-        const uid = `g_${sub}`;
-        const now = Date.now();
-        const existing = await fsGet(env, `users/${uid}`);
-        const patch = {
-          uid,
-          email,
-          displayName,
-          isAdmin,
-          driveLinked: true,
-          driveAccessTokenEnc: await encryptSecret(tokenData.access_token, env),
-          driveAccessTokenExpiresAt: now + Number(tokenData.expires_in || 3600) * 1000,
-          updatedAt: now,
-        };
-        if (tokenData.refresh_token) {
-          patch.driveRefreshTokenEnc = await encryptSecret(tokenData.refresh_token, env);
-        }
         let tgState = null;
         const rawState = (url.searchParams.get('state') || '').trim();
         if (rawState) {
@@ -778,6 +1002,33 @@ export default {
           } catch {
             tgState = null;
           }
+        }
+
+        const now = Date.now();
+        // If linking from Telegram and an existing account already owns this telegramChatId,
+        // update THAT SAME account's Drive tokens & driveEmail so App and Bot stay 100% unified!
+        let targetUser = null;
+        if (tgState && tgState.tgChatId) {
+          targetUser = await fsFindUserByTelegramChatId(env, Number(tgState.tgChatId));
+        }
+
+        const uid = targetUser ? targetUser.uid : `g_${sub}`;
+        const existing = targetUser || (await fsGet(env, `users/${uid}`));
+        const patch = {
+          uid,
+          driveEmail: email,
+          driveLinked: true,
+          driveAccessTokenEnc: await encryptSecret(tokenData.access_token, env),
+          driveAccessTokenExpiresAt: now + Number(tokenData.expires_in || 3600) * 1000,
+          updatedAt: now,
+        };
+        if (!targetUser) {
+          patch.email = email;
+          patch.displayName = displayName;
+          patch.isAdmin = isAdmin;
+        }
+        if (tokenData.refresh_token) {
+          patch.driveRefreshTokenEnc = await encryptSecret(tokenData.refresh_token, env);
         }
         if (tgState && tgState.tgChatId) {
           patch.telegramChatId = Number(tgState.tgChatId);
@@ -821,6 +1072,10 @@ export default {
           (async () => {
             try {
               const parsed = JSON.parse(rawBody);
+              const handledFast = await handleTelegramInteractiveOnEdge(parsed, env, url.origin);
+              if (handledFast) {
+                return;
+              }
               const queuedDirectly = await ingestTelegramUpdateInFirestore(parsed, env);
               if (queuedDirectly) {
                 await dispatchCloudWorker(env, { max_minutes: '180' });
@@ -861,6 +1116,7 @@ export default {
           return jsonResp({
             uid: user.uid,
             email: user.email,
+            driveEmail: user.driveEmail || user.email,
             displayName: user.displayName,
             isAdmin: Boolean(user.isAdmin),
             driveLinked: Boolean(user.driveLinked),
@@ -899,9 +1155,20 @@ export default {
             return jsonResp({ errorAr: 'تعذّر إتمام ربط درايف، حاول مرة أخرى.' }, 400);
           }
 
+          let linkedDriveEmail = user.email;
+          try {
+            const uiRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+              headers: { Authorization: `Bearer ${tokenData.access_token}` },
+            });
+            if (uiRes.ok) {
+              const ui = await uiRes.json().catch(() => ({}));
+              if (ui.email) linkedDriveEmail = String(ui.email).trim().toLowerCase();
+            }
+          } catch {}
           const now = Date.now();
           const patch = {
             driveLinked: true,
+            driveEmail: linkedDriveEmail,
             driveAccessTokenEnc: await encryptSecret(tokenData.access_token, env),
             driveAccessTokenExpiresAt: now + Number(tokenData.expires_in || 3600) * 1000,
             updatedAt: now,
@@ -986,8 +1253,11 @@ export default {
         // GET /api/drive/folders
         if (request.method === 'GET' && path === '/api/drive/folders') {
           const accessToken = await getValidDriveAccessToken(user, env);
+          const includeAll = url.searchParams.get('all') === '1';
           const q = encodeURIComponent(
-            "mimeType='application/vnd.google-apps.folder' and trashed=false"
+            includeAll
+              ? "mimeType='application/vnd.google-apps.folder' and trashed=false"
+              : "'root' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false"
           );
           const res = await fetch(
             `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&orderBy=modifiedTime%20desc&pageSize=50`,
@@ -1219,8 +1489,9 @@ export default {
           if (request.method === 'PUT') {
             const body = await request.json().catch(() => ({}));
             const raw = String(body.cookiesText || '').trim();
-            if (!raw || !raw.includes('youtube.com')) {
-              return jsonResp({ errorAr: 'نص الكوكيز غير صالح. تأكد من تسجيل الدخول إلى يوتيوب أولاً.' }, 400);
+            const hasAuthSession = /(LOGIN_INFO|SAPISID|__Secure-3PAPISID|\tSID\t)/i.test(raw);
+            if (!raw || !raw.includes('youtube.com') || !hasAuthSession) {
+              return jsonResp({ errorAr: 'لم يتم تسجيل الدخول إلى يوتيوب بعد — اضغط على You ثم تسجيل الدخول أولاً قبل التقاط الكوكيز.' }, 400);
             }
             const now = Date.now();
             await fsSet(env, 'config/youtube_cookies', {

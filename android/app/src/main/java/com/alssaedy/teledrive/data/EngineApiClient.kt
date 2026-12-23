@@ -75,6 +75,7 @@ class EngineApiClient(context: Context? = null) {
             AccountProfile(
                 uid = j.optString("uid"),
                 email = j.optString("email"),
+                driveEmail = j.optString("driveEmail"),
                 displayName = j.optString("displayName"),
                 isAdmin = j.optBoolean("isAdmin", false),
                 driveLinked = j.optBoolean("driveLinked", false),
@@ -143,6 +144,7 @@ class EngineApiClient(context: Context? = null) {
         return AccountProfile(
             uid = j.optString("uid"),
             email = j.optString("email"),
+            driveEmail = j.optString("driveEmail"),
             displayName = j.optString("displayName"),
             isAdmin = j.optBoolean("isAdmin", false),
             driveLinked = j.optBoolean("driveLinked", false),
