@@ -356,14 +356,18 @@ async function fsFindUserByTelegramChatId(env, chatId) {
             value: { integerValue: String(chatId) },
           },
         },
-        limit: 1,
+        limit: 10,
       },
     }),
   });
   if (!res.ok) return null;
   const rows = await res.json().catch(() => []);
-  const hit = Array.isArray(rows) ? rows.find((r) => r && r.document && r.document.fields) : null;
-  if (!hit) return null;
+  const docs = Array.isArray(rows) ? rows.filter((r) => r && r.document && r.document.fields) : [];
+  if (!docs.length) return null;
+  const hit = docs.find((r) => {
+    const docId = String(r.document.name || '').split('/').pop() || '';
+    return !docId.startsWith('tg_');
+  }) || docs[0];
   return fromFsVal({ mapValue: { fields: hit.document.fields } });
 }
 
@@ -643,12 +647,34 @@ function detectPlatformAr(urlStr) {
 }
 
 
+async function decryptWithSaKey(payload, env) {
+  const sa = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);
+  const keyBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(sa.private_key || '')));
+  const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'AES-GCM' }, false, ['decrypt']);
+  const raw = b64urlDecode(payload);
+  if (raw.length < 28) throw new Error('INVALID_CIPHERTEXT');
+  const iv = raw.subarray(0, 12);
+  const tag = raw.subarray(12, 28);
+  const data = raw.subarray(28);
+  const combined = new Uint8Array(data.length + 16);
+  combined.set(data, 0);
+  combined.set(tag, data.length);
+  const dec = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, combined);
+  return new TextDecoder().decode(dec);
+}
+
 async function getBotToken(env) {
   if (env.TELEGRAM_BOT_TOKEN && String(env.TELEGRAM_BOT_TOKEN).trim()) {
     return String(env.TELEGRAM_BOT_TOKEN).trim();
   }
   try {
     const cfg = await fsGet(env, 'config/bot_runtime');
+    if (cfg && cfg.botTokenSaEnc) {
+      try {
+        const dec = await decryptWithSaKey(cfg.botTokenSaEnc, env);
+        if (dec) return dec.trim();
+      } catch {}
+    }
     if (cfg && cfg.botTokenEnc) {
       const dec = await decryptSecret(cfg.botTokenEnc, env);
       if (dec) return dec.trim();

@@ -284,7 +284,7 @@ export async function downloadMediaToTemp(opts: {
     if (opts.quality === 'audio') {
       a.push('-f', 'bestaudio[ext=m4a]/bestaudio/best', '--extract-audio', '--audio-format', 'm4a');
     } else if (relaxedFormat) {
-      a.push('-f', 'best[ext=mp4]/best', '--merge-output-format', 'mp4');
+      a.push('-f', 'bestvideo+bestaudio/best', '--merge-output-format', 'mp4');
     } else if (opts.quality === 'best') {
       a.push('-f', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best', '--merge-output-format', 'mp4');
     } else {
@@ -329,7 +329,8 @@ export async function downloadMediaToTemp(opts: {
     ? [
         // Layer 1: Automatic PO Token / clean clients WITHOUT cookies first (preserves cookie health)
         buildArgs('mweb,web,android_vr', false, false),
-        buildArgs('tv_embedded,android_vr', false, false),
+        buildArgs('mweb,web', true, false),
+        buildArgs('tv_embedded,android_vr', true, false),
         // Layer 2: Stored Admin cookies fallback (from App/Firestore or GitHub Secret)
         ...(cookiesPath
           ? [

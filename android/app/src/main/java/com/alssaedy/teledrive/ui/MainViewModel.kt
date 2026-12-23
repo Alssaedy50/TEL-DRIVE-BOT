@@ -434,7 +434,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         extHint = if (s.selectedQuality == "audio") "m4a" else "mp4",
                         expectedBytes = stream.estimatedBytes,
                         authToken = null,
-                        userAgent = stream.userAgent
+                        userAgent = stream.userAgent,
+                        audioUrl = stream.audioUrl
                     )
                     _state.update {
                         it.copy(
@@ -495,7 +496,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         extHint: String,
         expectedBytes: Long,
         authToken: String?,
-        userAgent: String?
+        userAgent: String?,
+        audioUrl: String? = null
     ) {
         val cleanName = title.replace(Regex("[^\\p{L}\\p{N}\\s._-]"), "").trim().ifBlank { "media" }
         val finalName = if (cleanName.contains('.')) cleanName else "$cleanName.$extHint"
@@ -509,6 +511,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (!userAgent.isNullOrBlank()) {
             builder.putString(LocalDownloadWorker.KEY_USER_AGENT, userAgent)
+        }
+        if (!audioUrl.isNullOrBlank()) {
+            builder.putString(LocalDownloadWorker.KEY_AUDIO_URL, audioUrl)
         }
         val req = OneTimeWorkRequestBuilder<LocalDownloadWorker>()
             .addTag(LocalDownloadWorker.TAG_LOCAL_DOWNLOAD)
@@ -655,7 +660,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update {
                     it.copy(
                         isBusy = false,
-                        folders = listOf(folder) + it.folders,
+                        folders = if (parentId == null) listOf(folder) + it.folders else it.folders,
                         messageAr = "تم إنشاء المجلد."
                     )
                 }

@@ -3,6 +3,10 @@ package com.alssaedy.teledrive.worker
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -16,12 +20,17 @@ import com.alssaedy.teledrive.TeleDriveApp
 import com.alssaedy.teledrive.ui.ArabicText
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 
 /**
  * Handles direct phone downloads ("الهاتف") saved cleanly via MediaStore Downloads/ناقل
  * with real-time KB/MB + 0..100% progress reporting to JobsScreen.
+ * Supports both single-stream downloads and adaptive Video+Audio muxing via native MediaMuxer.
  */
 class LocalDownloadWorker(
     context: Context,
@@ -39,6 +48,7 @@ class LocalDownloadWorker(
 
     override suspend fun doWork(): Result {
         val url = inputData.getString(KEY_URL) ?: return failWith("رابط التحميل غير صالح.")
+        val audioUrl = inputData.getString(KEY_AUDIO_URL)?.takeIf { it.isNotBlank() }
         val fileName = inputData.getString(KEY_FILE_NAME) ?: "media_${System.currentTimeMillis()}.mp4"
         val mimeType = inputData.getString(KEY_MIME_TYPE) ?: "application/octet-stream"
         val expectedBytes = inputData.getLong(KEY_TOTAL_BYTES, 0L)
@@ -49,6 +59,229 @@ class LocalDownloadWorker(
         emitProgress(fileName, 0L, expectedBytes, 0L, 0)
         runCatching { setForeground(createForegroundInfo(fileName, 0, 0L, expectedBytes)) }
 
+        return if (audioUrl != null) {
+            downloadAndMuxVideoAudio(url, audioUrl, fileName, expectedBytes, userAgent)
+        } else {
+            downloadSingleStream(url, fileName, mimeType, expectedBytes, authToken, userAgent)
+        }
+    }
+
+    private suspend fun downloadAndMuxVideoAudio(
+        videoUrl: String,
+        audioUrl: String,
+        fileName: String,
+        expectedBytes: Long,
+        userAgent: String
+    ): Result {
+        val stamp = System.currentTimeMillis()
+        val videoTmp = File(applicationContext.cacheDir, "naqel_v_$stamp.mp4")
+        val audioTmp = File(applicationContext.cacheDir, "naqel_a_$stamp.m4a")
+        val muxedTmp = File(applicationContext.cacheDir, "naqel_m_$stamp.mp4")
+        var createdUri: Uri? = null
+        val resolver = applicationContext.contentResolver
+
+        return try {
+            val startTime = System.currentTimeMillis()
+            // 1. Download video track (0% -> 72%)
+            val vBytes = downloadUrlToFile(videoUrl, videoTmp, userAgent, fileName, expectedBytes, 0L, 0, 72, startTime)
+            // 2. Download audio track (72% -> 92%)
+            val aBytes = downloadUrlToFile(audioUrl, audioTmp, userAgent, fileName, maxOf(expectedBytes, vBytes + 200_000L), vBytes, 72, 92, startTime)
+
+            emitProgress(fileName, vBytes + aBytes, vBytes + aBytes, 0L, 94)
+            runCatching { setForeground(createForegroundInfo(fileName, 94, vBytes + aBytes, vBytes + aBytes)) }
+
+            // 3. Mux video + audio using native Android MediaMuxer
+            muxMp4Files(videoTmp, audioTmp, muxedTmp)
+
+            emitProgress(fileName, muxedTmp.length(), muxedTmp.length(), 0L, 98)
+
+            // 4. Save final MP4 into MediaStore Downloads/ناقل
+            val finalFileName = if (fileName.endsWith(".mp4", ignoreCase = true)) fileName else "${fileName.substringBeforeLast('.')}.mp4"
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, finalFileName)
+                put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/ناقل")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IOException("CANNOT_CREATE_FILE")
+            createdUri = uri
+
+            val finalSize = muxedTmp.length()
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(muxedTmp).use { input ->
+                    input.copyTo(out, 64 * 1024)
+                    out.flush()
+                }
+            } ?: throw IOException("CANNOT_OPEN_STREAM")
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+
+            emitProgress(finalFileName, finalSize, finalSize, 0L, 100)
+            Result.success(
+                Data.Builder()
+                    .putString(KEY_FILE_NAME, finalFileName)
+                    .putLong(KEY_PROG_BYTES, finalSize)
+                    .putLong(KEY_PROG_TOTAL, finalSize)
+                    .putInt(KEY_PROG_PERCENT, 100)
+                    .build()
+            )
+        } catch (err: Exception) {
+            createdUri?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
+            failWith(friendlyError(err), fileName)
+        } finally {
+            runCatching { videoTmp.delete() }
+            runCatching { audioTmp.delete() }
+            runCatching { muxedTmp.delete() }
+        }
+    }
+
+    private suspend fun downloadUrlToFile(
+        url: String,
+        dest: File,
+        userAgent: String,
+        fileName: String,
+        overallExpected: Long,
+        baseCopied: Long,
+        pctStart: Int,
+        pctEnd: Int,
+        startTime: Long
+    ): Long {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", userAgent)
+            .header("Accept", "*/*")
+            .get()
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP_${resp.code}")
+            val body = resp.body ?: throw IOException("EMPTY_BODY")
+            val streamTotal = body.contentLength()
+            var copied = 0L
+            var lastReportMs = 0L
+            var lastNotifPct = -1
+
+            FileOutputStream(dest).use { out ->
+                body.byteStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        if (isStopped) throw IOException("CANCELLED_BY_USER")
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        out.write(buffer, 0, read)
+                        copied += read
+
+                        val now = System.currentTimeMillis()
+                        if (now - lastReportMs >= 350L) {
+                            lastReportMs = now
+                            val frac = if (streamTotal > 0L) (copied.toDouble() / streamTotal.toDouble()).coerceIn(0.0, 1.0) else 0.5
+                            val pct = (pctStart + ((pctEnd - pctStart) * frac)).toInt().coerceIn(pctStart, pctEnd)
+                            val elapsedSec = ((now - startTime).coerceAtLeast(200L)) / 1000.0
+                            val totalCopied = baseCopied + copied
+                            val speed = (totalCopied / elapsedSec).toLong()
+                            val displayTotal = maxOf(overallExpected, totalCopied)
+                            emitProgress(fileName, totalCopied, displayTotal, speed, pct)
+                            if (pct != lastNotifPct && pct % 4 == 0) {
+                                lastNotifPct = pct
+                                runCatching { setForeground(createForegroundInfo(fileName, pct, totalCopied, displayTotal)) }
+                            }
+                        }
+                    }
+                    out.flush()
+                }
+            }
+            return copied
+        }
+    }
+
+    private fun muxMp4Files(videoFile: File, audioFile: File, outFile: File) {
+        val videoExtractor = MediaExtractor()
+        val audioExtractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        try {
+            videoExtractor.setDataSource(videoFile.absolutePath)
+            audioExtractor.setDataSource(audioFile.absolutePath)
+
+            var videoTrackSrc = -1
+            var videoFormat: MediaFormat? = null
+            for (i in 0 until videoExtractor.trackCount) {
+                val fmt = videoExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) {
+                    videoTrackSrc = i
+                    videoFormat = fmt
+                    break
+                }
+            }
+            if (videoTrackSrc < 0 || videoFormat == null) throw IOException("NO_VIDEO_TRACK")
+
+            var audioTrackSrc = -1
+            var audioFormat: MediaFormat? = null
+            for (i in 0 until audioExtractor.trackCount) {
+                val fmt = audioExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) {
+                    audioTrackSrc = i
+                    audioFormat = fmt
+                    break
+                }
+            }
+            if (audioTrackSrc < 0 || audioFormat == null) throw IOException("NO_AUDIO_TRACK")
+
+            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val dstVideoTrack = muxer.addTrack(videoFormat)
+            val dstAudioTrack = muxer.addTrack(audioFormat)
+            muxer.start()
+
+            val buffer = ByteBuffer.allocate(1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+
+            videoExtractor.selectTrack(videoTrackSrc)
+            while (true) {
+                if (isStopped) throw IOException("CANCELLED_BY_USER")
+                info.offset = 0
+                info.size = videoExtractor.readSampleData(buffer, 0)
+                if (info.size < 0) break
+                info.presentationTimeUs = videoExtractor.sampleTime
+                info.flags = videoExtractor.sampleFlags
+                muxer.writeSampleData(dstVideoTrack, buffer, info)
+                videoExtractor.advance()
+            }
+
+            audioExtractor.selectTrack(audioTrackSrc)
+            while (true) {
+                if (isStopped) throw IOException("CANCELLED_BY_USER")
+                info.offset = 0
+                info.size = audioExtractor.readSampleData(buffer, 0)
+                if (info.size < 0) break
+                info.presentationTimeUs = audioExtractor.sampleTime
+                info.flags = audioExtractor.sampleFlags
+                muxer.writeSampleData(dstAudioTrack, buffer, info)
+                audioExtractor.advance()
+            }
+        } finally {
+            runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { videoExtractor.release() }
+            runCatching { audioExtractor.release() }
+        }
+    }
+
+    private suspend fun downloadSingleStream(
+        url: String,
+        fileName: String,
+        mimeType: String,
+        expectedBytes: Long,
+        authToken: String?,
+        userAgent: String
+    ): Result {
         var createdUri: Uri? = null
         val resolver = applicationContext.contentResolver
 
@@ -140,15 +373,18 @@ class LocalDownloadWorker(
             }
         } catch (err: Exception) {
             createdUri?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
-            val msg = err.message.orEmpty()
-            val friendly = when {
-                msg.contains("CANCELLED_BY_USER") -> "تم إلغاء التحميل."
-                msg.contains("HTTP_403") -> "رفض المصدر التحميل المباشر (403)، جرّب جودة أخرى."
-                msg.contains("HTTP_404") -> "الملف غير موجود أو انتهت صلاحية الرابط."
-                msg.contains("HTTP_401") -> "انتهت الجلسة، أعد المحاولة."
-                else -> "تعذّر حفظ الملف على الهاتف، تحقق من الاتصال وحاول مجدداً."
-            }
-            failWith(friendly, fileName)
+            failWith(friendlyError(err), fileName)
+        }
+    }
+
+    private fun friendlyError(err: Exception): String {
+        val msg = err.message.orEmpty()
+        return when {
+            msg.contains("CANCELLED_BY_USER") -> "تم إلغاء التحميل."
+            msg.contains("HTTP_403") -> "رفض المصدر التحميل المباشر (403)، جرّب جودة أخرى."
+            msg.contains("HTTP_404") -> "الملف غير موجود أو انتهت صلاحية الرابط."
+            msg.contains("HTTP_401") -> "انتهت الجلسة، أعد المحاولة."
+            else -> "تعذّر حفظ الملف على الهاتف، تحقق من الاتصال وحاول مجدداً."
         }
     }
 
@@ -210,6 +446,7 @@ class LocalDownloadWorker(
     companion object {
         const val TAG_LOCAL_DOWNLOAD = "naqel_local_dl"
         const val KEY_URL = "url"
+        const val KEY_AUDIO_URL = "audio_url"
         const val KEY_FILE_NAME = "file_name"
         const val KEY_MIME_TYPE = "mime_type"
         const val KEY_AUTH_TOKEN = "auth_token"

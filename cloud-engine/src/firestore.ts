@@ -203,10 +203,10 @@ export async function getUserByTelegramChatId(chatId: number): Promise<UserAccou
   const snap = await getDb()
     .collection('users')
     .where('telegramChatId', '==', chatId)
-    .limit(1)
+    .limit(10)
     .get();
   if (snap.empty) return null;
-  const doc = snap.docs[0];
+  const doc = snap.docs.find((d) => !d.id.startsWith('tg_')) || snap.docs[0];
   const data = doc.data() as UserAccount;
   return {
     ...data,
@@ -312,10 +312,14 @@ export async function getYoutubeCookiesFromConfig(): Promise<string | null> {
   }
 }
 
-export async function saveBotRuntimeToken(botTokenEnc: string): Promise<void> {
+export async function saveBotRuntimeToken(botTokenEnc: string, botTokenSaEnc?: string): Promise<void> {
   try {
     await getDb().collection('config').doc('bot_runtime').set(
-      { botTokenEnc, updatedAt: Date.now() },
+      {
+        botTokenEnc,
+        ...(botTokenSaEnc ? { botTokenSaEnc } : {}),
+        updatedAt: Date.now(),
+      },
       { merge: true }
     );
   } catch {}

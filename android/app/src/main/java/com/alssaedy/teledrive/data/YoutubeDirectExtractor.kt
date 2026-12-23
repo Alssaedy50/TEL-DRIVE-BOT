@@ -25,7 +25,8 @@ data class ExtractedYoutubeStream(
     val fileName: String,
     val mimeType: String,
     val estimatedBytes: Long,
-    val userAgent: String
+    val userAgent: String,
+    val audioUrl: String? = null
 )
 
 private class OkHttpNewPipeDownloader(private val client: OkHttpClient) : Downloader() {
@@ -265,31 +266,61 @@ class YoutubeDirectExtractor {
                 else -> 720
             }
 
+            val bestMp4Audio = extractor.audioStreams.orEmpty()
+                .filter { it.isUrl && !it.content.isNullOrBlank() && (it.format?.mimeType ?: "").contains("mp4", ignoreCase = true) }
+                .maxByOrNull { it.averageBitrate }
+                ?: extractor.audioStreams.orEmpty()
+                    .filter { it.isUrl && !it.content.isNullOrBlank() }
+                    .maxByOrNull { it.averageBitrate }
+
+            // 1. Prefer adaptive MP4 (H.264/AVC) video + M4A audio for exact requested quality (works for Shorts & 720p/1080p!)
+            val adaptiveMp4 = extractor.videoOnlyStreams.orEmpty()
+                .filter {
+                    it.isUrl && !it.content.isNullOrBlank() &&
+                        (it.format?.mimeType ?: "").contains("mp4", ignoreCase = true) &&
+                        !(it.codec ?: "").startsWith("av01", ignoreCase = true)
+                }
+                .sortedByDescending { parseHeightFromResolution(it.resolution) }
+
+            val adaptivePick = adaptiveMp4.firstOrNull { parseHeightFromResolution(it.resolution) <= maxHeight }
+                ?: adaptiveMp4.firstOrNull()
+
+            // 2. Also check progressive muxed MP4 stream (single file, no mux needed when it matches requested quality)
             val muxed = extractor.videoStreams.orEmpty()
-                .filter { it.isUrl && !it.content.isNullOrBlank() }
-                .sortedWith(
-                    compareByDescending<org.schabi.newpipe.extractor.stream.VideoStream> {
-                        parseHeightFromResolution(it.resolution)
-                    }.thenByDescending {
-                        (it.format?.mimeType ?: "").contains("mp4", ignoreCase = true)
-                    }
-                )
+                .filter { it.isUrl && !it.content.isNullOrBlank() && (it.format?.mimeType ?: "").contains("mp4", ignoreCase = true) }
+                .sortedByDescending { parseHeightFromResolution(it.resolution) }
+            val muxedPick = muxed.firstOrNull { parseHeightFromResolution(it.resolution) == maxHeight }
+                ?: if (adaptivePick == null || bestMp4Audio == null) {
+                    muxed.firstOrNull { parseHeightFromResolution(it.resolution) <= maxHeight } ?: muxed.firstOrNull()
+                } else null
 
-            val pick = muxed.firstOrNull { parseHeightFromResolution(it.resolution) <= maxHeight }
-                ?: muxed.firstOrNull()
-
-            if (pick != null) {
-                val ext = pick.format?.suffix?.takeIf { it.isNotBlank() } ?: "mp4"
-                val mime = pick.format?.mimeType?.takeIf { it.isNotBlank() } ?: "video/mp4"
-                val est = pick.itagItem?.contentLength?.takeIf { it > 0L }
-                    ?: ((pick.itagItem?.bitrate?.toLong() ?: 0L) * durationSec / 8L).coerceAtLeast(0L)
+            if (muxedPick != null) {
+                val est = muxedPick.itagItem?.contentLength?.takeIf { it > 0L }
+                    ?: ((muxedPick.itagItem?.bitrate?.toLong() ?: 0L) * durationSec / 8L).coerceAtLeast(0L)
                 return@runCatching ExtractedYoutubeStream(
                     title = rawTitle,
-                    directUrl = pick.content,
-                    fileName = "$cleanTitle.$ext",
-                    mimeType = mime,
+                    directUrl = muxedPick.content,
+                    fileName = "$cleanTitle.mp4",
+                    mimeType = "video/mp4",
                     estimatedBytes = est,
-                    userAgent = OkHttpNewPipeDownloader.USER_AGENT
+                    userAgent = OkHttpNewPipeDownloader.USER_AGENT,
+                    audioUrl = null
+                )
+            }
+
+            if (adaptivePick != null && bestMp4Audio != null) {
+                val vEst = adaptivePick.itagItem?.contentLength?.takeIf { it > 0L }
+                    ?: ((adaptivePick.itagItem?.bitrate?.toLong() ?: 0L) * durationSec / 8L).coerceAtLeast(0L)
+                val aEst = bestMp4Audio.itagItem?.contentLength?.takeIf { it > 0L }
+                    ?: ((bestMp4Audio.averageBitrate.toLong() * 1000L * durationSec) / 8L).coerceAtLeast(0L)
+                return@runCatching ExtractedYoutubeStream(
+                    title = rawTitle,
+                    directUrl = adaptivePick.content,
+                    fileName = "$cleanTitle.mp4",
+                    mimeType = "video/mp4",
+                    estimatedBytes = vEst + aEst,
+                    userAgent = OkHttpNewPipeDownloader.USER_AGENT,
+                    audioUrl = bestMp4Audio.content
                 )
             }
             null

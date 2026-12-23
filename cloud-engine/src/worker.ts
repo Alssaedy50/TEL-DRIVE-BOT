@@ -133,7 +133,19 @@ async function main(): Promise<void> {
 
   initFirebaseAdmin();
   if (CONFIG.telegramBotToken) {
-    await saveBotRuntimeToken(encryptSecret(CONFIG.telegramBotToken));
+    let saEnc: string | undefined;
+    try {
+      const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '{}');
+      if (sa.private_key) {
+        const key = crypto.createHash('sha256').update(String(sa.private_key), 'utf8').digest();
+        const iv = crypto.randomBytes(12);
+        const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+        const enc = Buffer.concat([cipher.update(CONFIG.telegramBotToken, 'utf8'), cipher.final()]);
+        const tag = cipher.getAuthTag();
+        saEnc = Buffer.concat([iv, tag, enc]).toString('base64url');
+      }
+    } catch {}
+    await saveBotRuntimeToken(encryptSecret(CONFIG.telegramBotToken), saEnc);
   }
   const dbId = await resolveFirestoreDatabase();
   console.log(`[Worker] Firebase Admin initialized (Firestore DB: ${dbId}).`);
