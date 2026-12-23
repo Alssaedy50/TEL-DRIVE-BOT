@@ -3,7 +3,11 @@ package com.alssaedy.teledrive.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
 import androidx.work.Data
+import androidx.work.NetworkType
+import java.util.concurrent.TimeUnit
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -18,6 +22,7 @@ import com.alssaedy.teledrive.data.TransferJob
 import com.alssaedy.teledrive.data.UserSettings
 import com.alssaedy.teledrive.data.YoutubeDirectExtractor
 import com.alssaedy.teledrive.worker.LocalDownloadWorker
+import com.alssaedy.teledrive.worker.LocalUploadWorker
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.messaging.FirebaseMessaging
@@ -145,16 +150,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                         val savedUri = out.getString(LocalDownloadWorker.KEY_SAVED_URI).orEmpty()
                         val savedMime = out.getString(LocalDownloadWorker.KEY_MIME_TYPE).orEmpty()
+                        val uploadTarget = prog.getString(LocalUploadWorker.KEY_TARGET)
+                            ?: out.getString(LocalUploadWorker.KEY_TARGET)
+                        val isUpload = info.tags.contains(LocalUploadWorker.TAG_LOCAL_UPLOAD) || !uploadTarget.isNullOrBlank()
+                        val effectiveDest = if (isUpload) (uploadTarget ?: "drive") else "phone"
+                        val effectiveFolder = if (isUpload && effectiveDest == "drive") {
+                            out.getString(LocalUploadWorker.KEY_FOLDER_NAME)
+                        } else if (!isUpload) {
+                            "Downloads/ناقل"
+                        } else null
                         TransferJob(
                             id = idStr,
-                            source = "phone_local",
-                            destination = "phone",
+                            source = if (isUpload) "phone_upload" else "phone_local",
+                            destination = effectiveDest,
                             status = status,
                             fileName = name,
                             totalBytes = total,
                             bytesTransferred = bytes,
                             speedBps = speed,
-                            driveFolderName = "Downloads/ناقل",
+                            driveFolderName = effectiveFolder,
                             errorMessageAr = errMsg,
                             createdAt = created,
                             isLocal = true,
@@ -525,8 +539,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!fallbackUrl.isNullOrBlank()) {
             builder.putString(LocalDownloadWorker.KEY_FALLBACK_URL, fallbackUrl)
         }
+        val netConstraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
         val req = OneTimeWorkRequestBuilder<LocalDownloadWorker>()
             .addTag(LocalDownloadWorker.TAG_LOCAL_DOWNLOAD)
+            .setConstraints(netConstraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10L, TimeUnit.SECONDS)
             .setInputData(builder.build())
             .build()
         localJobMeta[req.id.toString()] = finalName to System.currentTimeMillis()
@@ -651,48 +670,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return "$base/api/drive/files/$encoded/download" to mapOf("Authorization" to "Bearer $token")
     }
 
-    fun pushLocalJobToDrive(job: TransferJob, folderId: String? = null) = viewModelScope.launch {
+    private fun enqueueLocalUpload(job: TransferJob, target: String, folderId: String? = null) {
         if (job.localUri.isBlank()) {
             _state.update { it.copy(messageAr = "رابط الملف المحلي غير متوفر لهذه العملية.") }
-            return@launch
+            return
         }
-        _state.update { it.copy(isBusy = true, messageAr = "جارٍ رفع الملف إلى درايف...") }
-        runCatching {
-            api.uploadLocalUriToDrive(
-                context = getApplication(),
-                uriStr = job.localUri,
-                fileName = job.fileName,
-                mimeType = job.mimeType,
-                folderId = folderId ?: _state.value.transferFolderId
-            )
-        }.onSuccess { (_, folderName) ->
-            _state.update { it.copy(isBusy = false, messageAr = "تم رفع الملف بنجاح إلى درايف ($folderName).") }
-            loadFolders()
-        }.onFailure { err ->
-            val msg = if (err is ApiException) err.messageAr else "تعذّر رفع الملف إلى درايف."
-            _state.update { it.copy(isBusy = false, messageAr = msg) }
+        val data = Data.Builder()
+            .putString(LocalUploadWorker.KEY_URI, job.localUri)
+            .putString(LocalUploadWorker.KEY_FILE_NAME, job.fileName)
+            .putString(LocalUploadWorker.KEY_MIME_TYPE, job.mimeType)
+            .putString(LocalUploadWorker.KEY_TARGET, target)
+            .putLong(LocalUploadWorker.KEY_TOTAL_BYTES, job.totalBytes)
+        if (!folderId.isNullOrBlank()) {
+            data.putString(LocalUploadWorker.KEY_FOLDER_ID, folderId)
         }
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val req = OneTimeWorkRequestBuilder<LocalUploadWorker>()
+            .addTag(LocalUploadWorker.TAG_LOCAL_UPLOAD)
+            .addTag(LocalDownloadWorker.TAG_LOCAL_DOWNLOAD)
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10L, TimeUnit.SECONDS)
+            .setInputData(data.build())
+            .build()
+        localJobMeta[req.id.toString()] = job.fileName to System.currentTimeMillis()
+        workManager.enqueue(req)
+        val label = if (target == "telegram") "تليجرام" else "درايف"
+        _state.update { it.copy(messageAr = "بدأ الرفع في الخلفية إلى $label — يستمر حتى عند الخروج أو انقطاع الإنترنت.") }
     }
 
-    fun pushLocalJobToTelegram(job: TransferJob) = viewModelScope.launch {
-        if (job.localUri.isBlank()) {
-            _state.update { it.copy(messageAr = "رابط الملف المحلي غير متوفر لهذه العملية.") }
-            return@launch
-        }
-        _state.update { it.copy(isBusy = true, messageAr = "جارٍ إرسال الملف إلى تليجرام...") }
-        runCatching {
-            api.sendLocalUriToTelegram(
-                context = getApplication(),
-                uriStr = job.localUri,
-                fileName = job.fileName,
-                mimeType = job.mimeType
-            )
-        }.onSuccess { okMsg ->
-            _state.update { it.copy(isBusy = false, messageAr = okMsg) }
-        }.onFailure { err ->
-            val msg = if (err is ApiException) err.messageAr else "تعذّر إرسال الملف إلى تليجرام."
-            _state.update { it.copy(isBusy = false, messageAr = msg) }
-        }
+    fun pushLocalJobToDrive(job: TransferJob, folderId: String? = null) {
+        enqueueLocalUpload(job, "drive", folderId ?: _state.value.transferFolderId)
+    }
+
+    fun pushLocalJobToTelegram(job: TransferJob) {
+        enqueueLocalUpload(job, "telegram", null)
     }
 
     fun refreshCurrentDriveFolder() {

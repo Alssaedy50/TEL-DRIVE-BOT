@@ -23,7 +23,12 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.EOFException
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 
@@ -134,6 +139,9 @@ class LocalDownloadWorker(
                 resolver.update(uri, values, null, null)
             }
 
+            runCatching { videoTmp.delete() }
+            runCatching { audioTmp.delete() }
+            runCatching { muxedTmp.delete() }
             emitProgress(finalFileName, finalSize, finalSize, 0L, 100)
             Result.success(
                 Data.Builder()
@@ -147,11 +155,13 @@ class LocalDownloadWorker(
             )
         } catch (err: Exception) {
             createdUri?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
-            failWith(friendlyError(err), fileName)
-        } finally {
+            if (isRetryableNetworkError(err) && runAttemptCount < MAX_RETRIES && !isStopped) {
+                return Result.retry()
+            }
             runCatching { videoTmp.delete() }
             runCatching { audioTmp.delete() }
             runCatching { muxedTmp.delete() }
+            failWith(friendlyError(err), fileName)
         }
     }
 
@@ -318,22 +328,78 @@ class LocalDownloadWorker(
         val resolver = applicationContext.contentResolver
 
         return try {
+            val partialDir = File(applicationContext.cacheDir, "naqel_partial").apply { mkdirs() }
+            val partialFile = File(partialDir, "${id}.part")
+            val existingBytes = if (partialFile.exists()) partialFile.length() else 0L
+
             val reqBuilder = Request.Builder()
                 .url(url)
                 .header("User-Agent", userAgent)
                 .header("Accept", "*/*")
                 .get()
+            if (existingBytes > 0L) {
+                reqBuilder.header("Range", "bytes=$existingBytes-")
+            }
             if (!authToken.isNullOrBlank()) {
                 reqBuilder.header("Authorization", "Bearer $authToken")
             }
 
             client.newCall(reqBuilder.build()).execute().use { response ->
-                if (!response.isSuccessful) {
+                if (response.code == 416 && existingBytes > 0L) {
+                    // Range already satisfied — file download is complete!
+                } else if (!response.isSuccessful) {
                     throw IOException("HTTP_${response.code}")
                 }
-                val body = response.body ?: throw IOException("EMPTY_BODY")
-                val headerLen = body.contentLength()
-                val total = if (headerLen > 0L) headerLen else expectedBytes
+                val isResumed = response.code == 206 && existingBytes > 0L
+                val startOffset = if (isResumed || response.code == 416) existingBytes else 0L
+                val body = response.body
+                val headerLen = body?.contentLength() ?: 0L
+                val total = when {
+                    response.code == 416 -> existingBytes
+                    headerLen > 0L -> startOffset + headerLen
+                    expectedBytes > 0L -> expectedBytes
+                    else -> 0L
+                }
+
+                val startTime = System.currentTimeMillis()
+                var lastReportMs = 0L
+                var lastNotifPct = -1
+                var copied = startOffset
+
+                if (response.code != 416 && body != null) {
+                    FileOutputStream(partialFile, isResumed).use { out ->
+                        body.byteStream().use { input ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                if (isStopped) {
+                                    throw IOException("CANCELLED_BY_USER")
+                                }
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                out.write(buffer, 0, read)
+                                copied += read
+
+                                val now = System.currentTimeMillis()
+                                val pct = if (total > 0L) {
+                                    ((copied * 100L) / total).toInt().coerceIn(0, 100)
+                                } else {
+                                    0
+                                }
+                                if (now - lastReportMs >= 350L || pct >= 100) {
+                                    lastReportMs = now
+                                    val elapsedSec = ((now - startTime).coerceAtLeast(200L)) / 1000.0
+                                    val speed = ((copied - startOffset).coerceAtLeast(0L) / elapsedSec).toLong()
+                                    emitProgress(fileName, copied, total, speed, pct)
+                                    if (pct != lastNotifPct && (pct % 3 == 0 || pct == 100)) {
+                                        lastNotifPct = pct
+                                        runCatching { setForeground(createForegroundInfo(fileName, pct, copied, total)) }
+                                    }
+                                }
+                            }
+                            out.flush()
+                        }
+                    }
+                }
 
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
@@ -343,55 +409,24 @@ class LocalDownloadWorker(
                         put(MediaStore.Downloads.IS_PENDING, 1)
                     }
                 }
-
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: throw IOException("CANNOT_CREATE_FILE")
                 createdUri = uri
 
-                val startTime = System.currentTimeMillis()
-                var lastReportMs = 0L
-                var lastNotifPct = -1
-                var copied = 0L
-
                 resolver.openOutputStream(uri)?.use { out ->
-                    body.byteStream().use { input ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            if (isStopped) {
-                                throw IOException("CANCELLED_BY_USER")
-                            }
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            out.write(buffer, 0, read)
-                            copied += read
-
-                            val now = System.currentTimeMillis()
-                            val pct = if (total > 0L) {
-                                ((copied * 100L) / total).toInt().coerceIn(0, 100)
-                            } else {
-                                0
-                            }
-                            if (now - lastReportMs >= 350L || pct >= 100) {
-                                lastReportMs = now
-                                val elapsedSec = ((now - startTime).coerceAtLeast(200L)) / 1000.0
-                                val speed = (copied / elapsedSec).toLong()
-                                emitProgress(fileName, copied, total, speed, pct)
-                                if (pct != lastNotifPct && (pct % 3 == 0 || pct == 100)) {
-                                    lastNotifPct = pct
-                                    runCatching { setForeground(createForegroundInfo(fileName, pct, copied, total)) }
-                                }
-                            }
-                        }
+                    FileInputStream(partialFile).use { input ->
+                        input.copyTo(out, 64 * 1024)
                         out.flush()
                     }
                 } ?: throw IOException("CANNOT_OPEN_STREAM")
 
-                val finalTotal = if (total > 0L) total else copied
+                val finalTotal = if (total > 0L) total else partialFile.length()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     values.clear()
                     values.put(MediaStore.Downloads.IS_PENDING, 0)
                     resolver.update(uri, values, null, null)
                 }
+                runCatching { partialFile.delete() }
 
                 emitProgress(fileName, copied, finalTotal, 0L, 100)
                 Result.success(
@@ -407,8 +442,25 @@ class LocalDownloadWorker(
             }
         } catch (err: Exception) {
             createdUri?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
+            if (isRetryableNetworkError(err) && runAttemptCount < MAX_RETRIES && !isStopped) {
+                return Result.retry()
+            }
             failWith(friendlyError(err), fileName)
         }
+    }
+
+    private fun isRetryableNetworkError(err: Exception): Boolean {
+        val msg = err.message.orEmpty()
+        if (msg.contains("CANCELLED_BY_USER")) return false
+        if (msg.contains("HTTP_403") || msg.contains("HTTP_404") || msg.contains("HTTP_401")) return false
+        return err is UnknownHostException ||
+            err is SocketTimeoutException ||
+            err is ConnectException ||
+            err is SSLException ||
+            err is EOFException ||
+            msg.contains("HTTP_429") ||
+            msg.contains("HTTP_5") ||
+            (err is IOException && !msg.contains("CANNOT_CREATE_FILE") && !msg.contains("CANNOT_OPEN_STREAM"))
     }
 
     private fun friendlyError(err: Exception): String {
