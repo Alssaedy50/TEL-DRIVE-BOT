@@ -319,6 +319,7 @@ class EngineApiClient(context: Context? = null) {
     }
 
     companion object {
+        private const val KEY_CACHED_PROFILE = "cached_profile"
         private const val KEY_SERVER_URL = "cloud_server_url"
     }
 }
