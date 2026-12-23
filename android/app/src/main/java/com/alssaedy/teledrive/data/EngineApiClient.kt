@@ -1,6 +1,7 @@
 package com.alssaedy.teledrive.data
 
 import android.content.Context
+import android.net.Uri
 import com.alssaedy.teledrive.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -382,13 +383,114 @@ class EngineApiClient(context: Context? = null) {
                 queuePosition = o.optInt("queuePosition", 0),
                 driveFolderName = o.optString("driveFolderName").takeIf { it.isNotBlank() && it != "null" },
                 errorMessageAr = o.optString("errorMessageAr").takeIf { it.isNotBlank() && it != "null" },
-                createdAt = o.optLong("createdAt", 0L)
+                createdAt = o.optLong("createdAt", 0L),
+                mimeType = o.optString("mimeType", "")
             )
+        }
+    }
+
+    fun getHiddenJobIds(): Set<String> {
+        return prefs?.getStringSet(KEY_HIDDEN_JOBS, emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun addHiddenJobId(jobId: String) {
+        val current = getHiddenJobIds().toMutableSet()
+        current.add(jobId)
+        prefs?.edit()?.putStringSet(KEY_HIDDEN_JOBS, current)?.apply()
+    }
+
+    suspend fun uploadLocalUriToDrive(
+        context: Context,
+        uriStr: String,
+        fileName: String,
+        mimeType: String,
+        folderId: String? = null
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
+        val session = requestJson("GET", "/api/drive/upload-session")
+        val accessToken = session.optString("accessToken").trim()
+        if (accessToken.isBlank()) throw ApiException("تعذّر الحصول على تصريح رفع درايف.")
+        val targetFolderId = folderId?.takeIf { it.isNotBlank() }
+            ?: session.optString("defaultFolderId").takeIf { it.isNotBlank() && it != "null" }
+        val targetFolderName = session.optString("defaultFolderName").ifBlank { "ملفات تليجرام" }
+
+        val bytes = context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { it.readBytes() }
+            ?: throw ApiException("تعذّر قراءة الملف من الهاتف، ربما تم حذفه.")
+        if (bytes.isEmpty()) throw ApiException("الملف فارغ.")
+
+        val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
+        val meta = JSONObject().put("name", fileName)
+        if (!targetFolderId.isNullOrBlank()) {
+            meta.put("parents", JSONArray().put(targetFolderId))
+        }
+
+        val initReq = Request.Builder()
+            .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name")
+            .header("Authorization", "Bearer $accessToken")
+            .header("X-Upload-Content-Type", effectiveMime)
+            .header("X-Upload-Content-Length", bytes.size.toString())
+            .post(meta.toString().toRequestBody(jsonMedia))
+            .build()
+
+        val uploadUrl = client.newCall(initReq).execute().use { res ->
+            if (!res.isSuccessful) throw ApiException("تعذّر بدء الرفع إلى درايف (${res.code}).")
+            res.header("Location") ?: throw ApiException("لم يرسل درايف رابط الرفع.")
+        }
+
+        val putReq = Request.Builder()
+            .url(uploadUrl)
+            .header("Content-Type", effectiveMime)
+            .put(bytes.toRequestBody(effectiveMime.toMediaType()))
+            .build()
+
+        val fileId = client.newCall(putReq).execute().use { res ->
+            val raw = res.body?.string().orEmpty()
+            if (!res.isSuccessful) throw ApiException("تعذّر رفع الملف إلى درايف (${res.code}).")
+            runCatching { JSONObject(raw).optString("id") }.getOrDefault("")
+        }
+        if (fileId.isBlank()) throw ApiException("تم الرفع دون الحصول على معرّف الملف.")
+        fileId to targetFolderName
+    }
+
+    suspend fun sendLocalUriToTelegram(
+        context: Context,
+        uriStr: String,
+        fileName: String,
+        mimeType: String
+    ): String = withContext(Dispatchers.IO) {
+        val bytes = context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { it.readBytes() }
+            ?: throw ApiException("تعذّر قراءة الملف من الهاتف، ربما تم حذفه.")
+        if (bytes.isEmpty()) throw ApiException("الملف فارغ.")
+        val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
+
+        if (bytes.size <= 4_000_000) {
+            val baseUrl = requireBaseUrl()
+            val token = getIdToken(false)
+            val encodedName = URLEncoder.encode(fileName, "UTF-8")
+            val req = Request.Builder()
+                .url("$baseUrl/api/telegram/send-file")
+                .header("Authorization", "Bearer $token")
+                .header("X-File-Name", encodedName)
+                .header("X-Mime-Type", effectiveMime)
+                .post(bytes.toRequestBody(effectiveMime.toMediaType()))
+                .build()
+            client.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                val j = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+                if (!res.isSuccessful) {
+                    throw ApiException(j.optString("errorAr").ifBlank { "تعذّر إرسال الملف إلى تليجرام." })
+                }
+            }
+            "تم إرسال الملف إلى محادثتك في تليجرام مباشرة."
+        } else {
+            val (driveFileId, _) = uploadLocalUriToDrive(context, uriStr, fileName, effectiveMime, null)
+            sendDriveFileToTelegram(driveFileId, fileName, effectiveMime, bytes.size.toLong())
+            "تم رفع الملف الكبير إلى درايف وإدراجه للإرسال إلى تليجرام."
         }
     }
 
     companion object {
         private const val KEY_CACHED_PROFILE = "cached_profile"
         private const val KEY_SERVER_URL = "cloud_server_url"
+        private const val KEY_HIDDEN_JOBS = "hidden_job_ids"
     }
 }

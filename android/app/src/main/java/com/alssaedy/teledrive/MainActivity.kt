@@ -141,7 +141,9 @@ class MainActivity : ComponentActivity() {
                                     1 -> JobsScreen(
                                         jobs = state.jobs,
                                         onAction = viewModel::performJobAction,
-                                        onDelete = viewModel::deleteJob
+                                        onDelete = viewModel::deleteJob,
+                                        onPushToDrive = { viewModel.pushLocalJobToDrive(it) },
+                                        onPushToTelegram = viewModel::pushLocalJobToTelegram
                                     )
                                     2 -> DriveFoldersScreen(
                                         state = state,
@@ -157,6 +159,8 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onOpenFolder = viewModel::openDriveFolder,
                                         onCloseFolder = viewModel::closeDriveFolder,
+                                        onNavigateRoot = viewModel::navigateToDriveRoot,
+                                        onBuildStreamRequest = viewModel::buildDriveStreamRequest,
                                         onSortChange = viewModel::setDriveSort,
                                         onDownloadFile = viewModel::downloadDriveFileToPhone,
                                         onSendFileToTelegram = viewModel::sendDriveFileToTelegram,

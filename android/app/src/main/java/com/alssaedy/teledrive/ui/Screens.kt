@@ -5,7 +5,10 @@ import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -22,6 +25,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -662,8 +666,24 @@ private fun FormatOptionRow(
 fun JobsScreen(
     jobs: List<TransferJob>,
     onAction: (String, String) -> Unit,
-    onDelete: (String) -> Unit
+    onDelete: (String) -> Unit,
+    onPushToDrive: (TransferJob) -> Unit = {},
+    onPushToTelegram: (TransferJob) -> Unit = {}
 ) {
+    var playingJob by remember { mutableStateOf<TransferJob?>(null) }
+
+    BackHandler(enabled = playingJob != null) {
+        playingJob = null
+    }
+
+    playingJob?.let { job ->
+        InAppMediaPlayerDialog(
+            title = job.fileName,
+            mediaUri = job.localUri,
+            mimeType = job.mimeType,
+            onDismiss = { playingJob = null }
+        )
+    }
     if (jobs.isEmpty()) {
         Box(
             modifier = Modifier
@@ -701,7 +721,14 @@ fun JobsScreen(
             Text("العمليات (${jobs.size})", style = MaterialTheme.typography.titleMedium)
         }
         items(jobs, key = { it.id }) { job ->
-            JobRowCard(job = job, onAction = onAction, onDelete = onDelete)
+            JobRowCard(
+                job = job,
+                onAction = onAction,
+                onDelete = onDelete,
+                onPlay = { playingJob = job },
+                onPushToDrive = { onPushToDrive(job) },
+                onPushToTelegram = { onPushToTelegram(job) }
+            )
         }
     }
 }
@@ -710,8 +737,12 @@ fun JobsScreen(
 private fun JobRowCard(
     job: TransferJob,
     onAction: (String, String) -> Unit,
-    onDelete: (String) -> Unit
+    onDelete: (String) -> Unit,
+    onPlay: () -> Unit = {},
+    onPushToDrive: () -> Unit = {},
+    onPushToTelegram: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val statusColor = when (job.status) {
         "completed" -> StatusGreen
         "running" -> BrandBlue
@@ -753,8 +784,9 @@ private fun JobRowCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            MediaTypeBadge(fileName = job.fileName, mimeType = job.mimeType)
             Text(
                 buildString {
                     append("الوجهة: ")
@@ -827,7 +859,9 @@ private fun JobRowCard(
 
         Spacer(Modifier.height(6.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -850,6 +884,24 @@ private fun JobRowCard(
                     onDelete(job.id)
                 }
             } else {
+                if (job.isLocal && job.status == "completed" && job.localUri.isNotBlank()) {
+                    MiniActionButton("تشغيل", Icons.Rounded.PlayArrow, BrandBlue) {
+                        onPlay()
+                    }
+                    Spacer(Modifier.width(2.dp))
+                    MiniActionButton("خارجي", Icons.Rounded.OpenInNew, BrandTeal) {
+                        openInExternalPlayer(context, job.localUri, job.mimeType, job.fileName)
+                    }
+                    Spacer(Modifier.width(2.dp))
+                    MiniActionButton("لدرايف", Icons.Rounded.CloudUpload, BrandBlue) {
+                        onPushToDrive()
+                    }
+                    Spacer(Modifier.width(2.dp))
+                    MiniActionButton("لتليجرام", Icons.Rounded.Send, BrandTeal) {
+                        onPushToTelegram()
+                    }
+                    Spacer(Modifier.width(2.dp))
+                }
                 MiniActionButton(ArabicText.BTN_DELETE, Icons.Rounded.DeleteOutline, TextMuted) {
                     onDelete(job.id)
                 }
@@ -866,6 +918,8 @@ fun DriveFoldersScreen(
     onSelectDefault: (String, String) -> Unit,
     onOpenFolder: (DriveFolder) -> Unit,
     onCloseFolder: () -> Unit,
+    onNavigateRoot: () -> Unit = {},
+    onBuildStreamRequest: suspend (String) -> Pair<String, Map<String, String>>? = { null },
     onSortChange: (String) -> Unit,
     onDownloadFile: (DriveFileItem) -> Unit,
     onSendFileToTelegram: (DriveFileItem) -> Unit,
@@ -879,6 +933,36 @@ fun DriveFoldersScreen(
     var renameInput by remember { mutableStateOf("") }
     var moveTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var deleteTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var previewFile by remember { mutableStateOf<DriveFileItem?>(null) }
+    var previewStream by remember { mutableStateOf<Pair<String, Map<String, String>>?>(null) }
+
+    LaunchedEffect(previewFile?.id) {
+        val f = previewFile
+        previewStream = if (f != null) onBuildStreamRequest(f.id) else null
+    }
+
+    // Hierarchical BackHandler: close file preview first (stays in current folder), else pop one folder level!
+    BackHandler(enabled = previewFile != null || state.driveFolderStack.isNotEmpty()) {
+        if (previewFile != null) {
+            previewFile = null
+        } else {
+            onCloseFolder()
+        }
+    }
+
+    previewFile?.let { f ->
+        val stream = previewStream
+        if (stream != null) {
+            InAppMediaPlayerDialog(
+                title = f.name,
+                mediaUri = stream.first,
+                mimeType = f.mimeType,
+                authHeaders = stream.second,
+                externalOpenUri = "https://drive.google.com/file/d/${f.id}/view",
+                onDismiss = { previewFile = null }
+            )
+        }
+    }
 
     // Rename Dialog
     renameTarget?.let { (id, _) ->
@@ -1068,6 +1152,41 @@ fun DriveFoldersScreen(
                             Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
                         }
                     }
+                    if (state.driveFolderStack.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            TextButton(
+                                onClick = onNavigateRoot,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier.height(26.dp)
+                            ) {
+                                Text("درايف", fontSize = 11.5.sp, color = BrandBlue)
+                            }
+                            state.driveFolderStack.forEachIndexed { idx, crumb ->
+                                Text("‹", color = TextMuted, fontSize = 12.sp)
+                                val isLast = idx == state.driveFolderStack.lastIndex
+                                TextButton(
+                                    onClick = { if (!isLast) onOpenFolder(crumb) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(26.dp)
+                                ) {
+                                    Text(
+                                        crumb.name,
+                                        fontSize = 11.5.sp,
+                                        color = if (isLast) TextPrimary else BrandBlue,
+                                        fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1206,6 +1325,7 @@ fun DriveFoldersScreen(
                         DriveFileRowCard(
                             file = file,
                             telegramLinked = state.profile.telegramLinked,
+                            onPlay = { previewFile = file },
                             onDownload = { onDownloadFile(file) },
                             onSendTelegram = { onSendFileToTelegram(file) },
                             onRename = {
@@ -1316,6 +1436,7 @@ private fun DriveFolderManageRow(
 private fun DriveFileRowCard(
     file: DriveFileItem,
     telegramLinked: Boolean,
+    onPlay: () -> Unit = {},
     onDownload: () -> Unit,
     onSendTelegram: () -> Unit,
     onRename: () -> Unit,
@@ -1323,14 +1444,10 @@ private fun DriveFileRowCard(
     onDelete: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val icon = when {
-        file.mimeType.startsWith("video/") -> Icons.Rounded.VideoFile
-        file.mimeType.startsWith("audio/") -> Icons.Rounded.AudioFile
-        file.mimeType.startsWith("image/") -> Icons.Rounded.Image
-        file.mimeType.contains("pdf") -> Icons.Rounded.PictureAsPdf
-        else -> Icons.AutoMirrored.Rounded.InsertDriveFile
-    }
-    RefinedCard {
+    val kind = remember(file.name, file.mimeType) { com.alssaedy.teledrive.data.detectMediaKind(file.name, file.mimeType) }
+    val icon = mediaKindIcon(kind)
+    val iconTint = mediaKindColor(kind)
+    RefinedCard(onClick = onPlay) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -1342,7 +1459,7 @@ private fun DriveFileRowCard(
                     .background(CardElevated),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(20.dp))
+                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -1353,12 +1470,19 @@ private fun DriveFileRowCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (file.size > 0L) {
-                    Text(
-                        ArabicText.formatBytes(file.size),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted
-                    )
+                Spacer(Modifier.height(3.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MediaTypeBadge(fileName = file.name, mimeType = file.mimeType)
+                    if (file.size > 0L) {
+                        Text(
+                            ArabicText.formatBytes(file.size),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted
+                        )
+                    }
                 }
             }
             Box {
@@ -1388,8 +1512,25 @@ private fun DriveFileRowCard(
         Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            OutlinedButton(
+                onClick = onPlay,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, AccentPillBorder),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = AccentPillBg.copy(alpha = 0.5f),
+                    contentColor = BrandBlue
+                ),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+            ) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("تشغيل", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            }
             OutlinedButton(
                 onClick = onDownload,
                 shape = RoundedCornerShape(10.dp),

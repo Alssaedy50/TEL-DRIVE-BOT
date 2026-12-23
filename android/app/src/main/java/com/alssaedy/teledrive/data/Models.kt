@@ -68,7 +68,9 @@ data class TransferJob(
     val errorMessageAr: String? = null,
     val createdAt: Long = 0L,
     val isLocal: Boolean = false,
-    val explicitPercent: Int? = null
+    val explicitPercent: Int? = null,
+    val localUri: String = "",
+    val mimeType: String = ""
 ) {
     val progressFraction: Float
         get() = when {
@@ -92,3 +94,29 @@ data class AllowedMember(
     val note: String = "",
     val addedAt: Long = 0L
 )
+
+enum class MediaKind(val labelAr: String) {
+    VIDEO("فيديو"),
+    AUDIO("صوت"),
+    IMAGE("صورة"),
+    PDF("PDF"),
+    DOCUMENT("مستند"),
+    ARCHIVE("أرشيف"),
+    FOLDER("مجلد"),
+    OTHER("ملف")
+}
+
+fun detectMediaKind(fileName: String, mimeType: String = "", isFolder: Boolean = false): MediaKind {
+    if (isFolder) return MediaKind.FOLDER
+    val m = mimeType.lowercase()
+    val ext = fileName.substringAfterLast('.', "").lowercase()
+    return when {
+        m.startsWith("video/") || ext in setOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts") -> MediaKind.VIDEO
+        m.startsWith("audio/") || ext in setOf("mp3", "m4a", "ogg", "opus", "wav", "aac", "flac") -> MediaKind.AUDIO
+        m.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic") -> MediaKind.IMAGE
+        m == "application/pdf" || ext == "pdf" -> MediaKind.PDF
+        ext in setOf("zip", "rar", "7z", "tar", "gz", "apk") || m.contains("zip") || m.contains("compressed") -> MediaKind.ARCHIVE
+        ext in setOf("doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv", "json") || m.startsWith("text/") -> MediaKind.DOCUMENT
+        else -> MediaKind.OTHER
+    }
+}

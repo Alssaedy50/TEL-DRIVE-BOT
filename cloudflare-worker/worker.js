@@ -371,7 +371,7 @@ async function fsFindUserByTelegramChatId(env, chatId) {
   return fromFsVal({ mapValue: { fields: hit.document.fields } });
 }
 
-async function ingestTelegramUpdateInFirestore(update, env) {
+async function ingestTelegramUpdateInFirestore(update, env, overrideFolder = null) {
   const msg = update && update.message;
   if (!msg || !msg.chat || !msg.chat.id) return false;
   const chatId = Number(msg.chat.id);
@@ -422,11 +422,11 @@ async function ingestTelegramUpdateInFirestore(update, env) {
       telegramChatId: chatId,
       telegramMessageId: Number(msg.message_id),
       telegramFileId: String((doc && doc.file_id) || (photo && photo.file_id) || '') || null,
-      botStatusMessageId: null,
+      botStatusMessageId: (overrideFolder && overrideFolder.botStatusMessageId) ? Number(overrideFolder.botStatusMessageId) : null,
       mediaUrl: null,
       quality: settings.defaultQuality || '720',
-      driveFolderId: settings.defaultFolderId || null,
-      driveFolderName: settings.defaultFolderName || 'ملفات تليجرام',
+      driveFolderId: (overrideFolder && overrideFolder.folderId !== undefined) ? overrideFolder.folderId : (settings.defaultFolderId || null),
+      driveFolderName: (overrideFolder && overrideFolder.folderName) ? overrideFolder.folderName : (settings.defaultFolderName || 'ملفات تليجرام'),
       driveResumableUri: null,
       driveFileId: null,
       driveWebViewLink: null,
@@ -457,11 +457,11 @@ async function ingestTelegramUpdateInFirestore(update, env) {
       telegramChatId: chatId,
       telegramMessageId: Number(msg.message_id),
       telegramFileId: null,
-      botStatusMessageId: null,
+      botStatusMessageId: (overrideFolder && overrideFolder.botStatusMessageId) ? Number(overrideFolder.botStatusMessageId) : null,
       mediaUrl: urlMatch[0],
       quality: settings.defaultQuality || '720',
-      driveFolderId: settings.defaultFolderId || null,
-      driveFolderName: settings.defaultFolderName || 'ملفات تليجرام',
+      driveFolderId: (overrideFolder && overrideFolder.folderId !== undefined) ? overrideFolder.folderId : (settings.defaultFolderId || null),
+      driveFolderName: (overrideFolder && overrideFolder.folderName) ? overrideFolder.folderName : (settings.defaultFolderName || 'ملفات تليجرام'),
       driveResumableUri: null,
       driveFileId: null,
       driveWebViewLink: null,
@@ -696,16 +696,21 @@ function buildEdgeSettingsView(user, origin, chatId, username) {
   const s = user.settings || DEFAULT_USER_SETTINGS;
   const uParam = username ? `&tg_user=${encodeURIComponent(username)}` : '';
   const linkUrl = `${origin}/auth/google/start?tg_chat=${chatId}${uParam}`;
+  const askFolder = s.askFolderOnTelegram !== false;
   const text = [
     'الإعدادات الحالية:',
     `حساب درايف: ${user.driveEmail || user.email || 'غير محدد'}`,
     `جوجل درايف: ${user.driveLinked ? 'مربوط' : 'غير مربوط'}`,
     `المجلد الافتراضي: ${s.defaultFolderName || 'ملفات تليجرام'}`,
+    `السؤال عن المجلد قبل الحفظ: ${askFolder ? 'مفعّل' : 'متوقف'}`,
     `الترتيب التلقائي: ${s.autoCategorize ? 'مفعّل' : 'متوقف'}`,
     `تجنب التكرار: ${s.skipDuplicates ? 'مفعّل' : 'متوقف'}`,
   ].join('\n');
   const reply_markup = {
     inline_keyboard: [
+      [
+        { text: askFolder ? 'إيقاف سؤال المجلد' : 'تفعيل سؤال المجلد', callback_data: 'toggle_ask_folder' },
+      ],
       [
         { text: s.autoCategorize ? 'إيقاف الترتيب التلقائي' : 'تفعيل الترتيب التلقائي', callback_data: 'toggle_auto' },
         { text: s.skipDuplicates ? 'إيقاف تجنب التكرار' : 'تفعيل تجنب التكرار', callback_data: 'toggle_dup' },
@@ -732,12 +737,14 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
     const user = await fsFindUserByTelegramChatId(env, chatId);
     if (!user) return true;
 
-    if (data === 'toggle_auto' || data === 'toggle_dup') {
+    if (data === 'toggle_auto' || data === 'toggle_dup' || data === 'toggle_ask_folder') {
       const s = user.settings || DEFAULT_USER_SETTINGS;
+      const curAsk = s.askFolderOnTelegram !== false;
       const nextSettings = {
         ...s,
         autoCategorize: data === 'toggle_auto' ? !s.autoCategorize : Boolean(s.autoCategorize),
         skipDuplicates: data === 'toggle_dup' ? !s.skipDuplicates : Boolean(s.skipDuplicates),
+        askFolderOnTelegram: data === 'toggle_ask_folder' ? !curAsk : curAsk,
       };
       await fsSet(env, `users/${user.uid}`, { settings: nextSettings, updatedAt: Date.now() }, true);
       user.settings = nextSettings;
@@ -815,6 +822,61 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
       return true;
     }
 
+    if (data.startsWith('tgpick:')) {
+      const parts = data.split(':');
+      const shortId = parts[1] || '';
+      const choice = parts[2] || '';
+      const pending = shortId ? await fsGet(env, `pending_tg_uploads/${shortId}`) : null;
+      if (!pending || !pending.update) {
+        await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+          chat_id: chatId,
+          ...(msgId ? { message_id: msgId } : {}),
+          text: 'انتهت صلاحية هذا الطلب، أعد إرسال الملف أو الرابط.',
+        });
+        return true;
+      }
+      if (choice === 'cancel') {
+        await fsDelete(env, `pending_tg_uploads/${shortId}`).catch(() => {});
+        await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+          chat_id: chatId,
+          ...(msgId ? { message_id: msgId } : {}),
+          text: 'تم إلغاء حفظ الملف.',
+        });
+        return true;
+      }
+      let folderId = user.settings?.defaultFolderId || null;
+      let folderName = user.settings?.defaultFolderName || 'ملفات تليجرام';
+      if (choice.startsWith('i')) {
+        const idx = Number(choice.slice(1));
+        const list = Array.isArray(pending.folders) ? pending.folders : [];
+        if (Number.isInteger(idx) && list[idx]) {
+          folderId = list[idx].id || folderId;
+          folderName = list[idx].name || folderName;
+        }
+      }
+      await fsDelete(env, `pending_tg_uploads/${shortId}`).catch(() => {});
+      const queued = await ingestTelegramUpdateInFirestore(pending.update, env, {
+        folderId,
+        folderName,
+        botStatusMessageId: msgId || null,
+      });
+      if (queued) {
+        await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+          chat_id: chatId,
+          ...(msgId ? { message_id: msgId } : {}),
+          text: `تم اختيار المجلد: ${folderName}\nجارٍ النقل السحابي الآن...`,
+        });
+        await dispatchCloudWorker(env, { max_minutes: '180' }).catch(() => {});
+      } else {
+        await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+          chat_id: chatId,
+          ...(msgId ? { message_id: msgId } : {}),
+          text: 'تعذّر بدء النقل، تأكد من ربط حساب درايف.',
+        });
+      }
+      return true;
+    }
+
     if (data.startsWith('cancel_')) {
       const jobId = data.slice('cancel_'.length);
       await fsSet(env, `jobs/${jobId}`, { status: 'cancelled', updatedAt: Date.now() }, true);
@@ -827,8 +889,63 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
   const msg = update.message;
   if (!msg || !msg.chat?.id) return false;
   const chatId = Number(msg.chat.id);
-  const text = String(msg.text || '').trim();
-  if (!text.startsWith('/')) return false;
+  const text = String(msg.text || msg.caption || '').trim();
+  if (!text.startsWith('/')) {
+    const doc = msg.document || msg.video || msg.audio || msg.voice;
+    const photo = Array.isArray(msg.photo) && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1] : null;
+    const urlMatch = !doc && !photo ? text.match(/https?:\/\/[^\s]+/i) : null;
+    if (!doc && !photo && !urlMatch) return false;
+    const user = await fsFindUserByTelegramChatId(env, chatId);
+    if (!user || !user.uid) {
+      await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: 'حسابك غير مربوط بعد. أرسل /start لربط حسابك أولاً.' });
+      return true;
+    }
+    if (!user.driveLinked) {
+      await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: 'اربط حساب جوجل درايف أولاً من التطبيق أو عبر /settings.' });
+      return true;
+    }
+    const askFolder = user.settings?.askFolderOnTelegram !== false;
+    if (!askFolder) return false;
+    try {
+      const accessToken = await getValidDriveAccessToken(user, env);
+      const q = encodeURIComponent("'root' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false");
+      const r = await fetch(
+        `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&orderBy=modifiedTime%20desc&pageSize=12`,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      );
+      const d = await r.json().catch(() => ({}));
+      const folders = (Array.isArray(d.files) ? d.files : []).map((f) => ({ id: String(f.id), name: String(f.name || '') }));
+      const shortId = randomHex(4);
+      await fsSet(env, `pending_tg_uploads/${shortId}`, {
+        uid: user.uid,
+        chatId,
+        update,
+        folders,
+        createdAt: Date.now(),
+      }, false);
+      const defName = user.settings?.defaultFolderName || 'ملفات تليجرام';
+      const rows = [[{ text: `⭐ الافتراضي (${defName.slice(0, 26)})`, callback_data: `tgpick:${shortId}:default` }]];
+      for (let i = 0; i < folders.length; i += 2) {
+        const pair = [];
+        pair.push({ text: `📁 ${folders[i].name.slice(0, 22)}`, callback_data: `tgpick:${shortId}:i${i}` });
+        if (folders[i + 1]) {
+          pair.push({ text: `📁 ${folders[i + 1].name.slice(0, 22)}`, callback_data: `tgpick:${shortId}:i${i + 1}` });
+        }
+        rows.push(pair);
+      }
+      rows.push([{ text: '✖ إلغاء', callback_data: `tgpick:${shortId}:cancel` }]);
+      const label = (doc && doc.file_name) || (urlMatch ? 'الرابط' : 'الملف');
+      await tgApi(botToken, 'sendMessage', {
+        chat_id: chatId,
+        reply_to_message_id: msg.message_id,
+        text: `اختر المجلد لحفظ (${String(label).slice(0, 48)}):`,
+        reply_markup: { inline_keyboard: rows },
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   const uParam = msg.from?.username ? `&tg_user=${encodeURIComponent(msg.from.username)}` : '';
   const linkUrl = `${origin}/auth/google/start?tg_chat=${chatId}${uParam}`;
@@ -921,7 +1038,7 @@ export default {
         const edgeBotReady = Boolean(await getBotToken(env).catch(() => ''));
         return jsonResp({
           ok: true,
-          ver: '1.2.12',
+          ver: '1.2.13',
           edgeBotReady,
           mode: 'github-actions-bridge',
           botUsername: (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim(),
@@ -1328,6 +1445,55 @@ export default {
             return jsonResp({ errorAr: 'تعذّر إنشاء المجلد في درايف.' }, 502);
           }
           return jsonResp({ folder: { id: folder.id, name: folder.name } });
+        }
+
+        // GET /api/drive/upload-session — returns fresh Drive OAuth token for direct phone-to-Drive upload
+        if (request.method === 'GET' && path === '/api/drive/upload-session') {
+          if (!user.driveLinked) {
+            return jsonResp({ errorAr: 'يرجى ربط حساب جوجل درايف أولاً.' }, 400);
+          }
+          const accessToken = await getValidDriveAccessToken(user, env);
+          return jsonResp({
+            accessToken,
+            defaultFolderId: user.settings?.defaultFolderId || null,
+            defaultFolderName: user.settings?.defaultFolderName || 'ملفات تليجرام',
+          });
+        }
+
+        // POST /api/telegram/send-file — direct small/medium file relay from phone to user's Telegram chat
+        if (request.method === 'POST' && path === '/api/telegram/send-file') {
+          if (!user.telegramChatId) {
+            return jsonResp({ errorAr: 'يرجى ربط حساب تليجرام أولاً.' }, 400);
+          }
+          const botToken = await getBotToken(env);
+          if (!botToken) {
+            return jsonResp({ errorAr: 'البوت غير جاهز حالياً.' }, 503);
+          }
+          const rawName = request.headers.get('X-File-Name') || 'media.mp4';
+          let fileName = rawName;
+          try { fileName = decodeURIComponent(rawName); } catch {}
+          const mimeType = request.headers.get('X-Mime-Type') || 'application/octet-stream';
+          const bytes = await request.arrayBuffer();
+          if (!bytes || bytes.byteLength === 0) {
+            return jsonResp({ errorAr: 'الملف فارغ.' }, 400);
+          }
+          const form = new FormData();
+          form.append('chat_id', String(user.telegramChatId));
+          const isVideo = mimeType.startsWith('video/') || /\.(mp4|mkv|webm|mov)$/i.test(fileName);
+          const isAudio = mimeType.startsWith('audio/') || /\.(mp3|m4a|ogg|wav|opus)$/i.test(fileName);
+          const field = isVideo ? 'video' : isAudio ? 'audio' : 'document';
+          const method = isVideo ? 'sendVideo' : isAudio ? 'sendAudio' : 'sendDocument';
+          form.append(field, new Blob([bytes], { type: mimeType }), fileName);
+          if (isVideo) form.append('supports_streaming', 'true');
+          const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+            method: 'POST',
+            body: form,
+          });
+          const tgJson = await tgRes.json().catch(() => ({}));
+          if (!tgRes.ok || !tgJson.ok) {
+            return jsonResp({ errorAr: 'تعذّر إرسال الملف إلى تليجرام.', detail: tgJson.description || '' }, 502);
+          }
+          return jsonResp({ ok: true, messageId: tgJson.result?.message_id || 0 });
         }
 
         // GET /api/drive/files?folderId=...

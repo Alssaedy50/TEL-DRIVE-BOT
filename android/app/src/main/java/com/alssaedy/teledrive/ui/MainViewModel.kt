@@ -51,6 +51,7 @@ data class MainUiState(
     val jobs: List<TransferJob> = emptyList(),
     val folders: List<DriveFolder> = emptyList(),
     val currentDriveFolder: DriveFolder? = null,
+    val driveFolderStack: List<DriveFolder> = emptyList(),
     val driveFiles: List<DriveFileItem> = emptyList(),
     val driveSort: String = "date_desc",
     val isLoadingDriveFiles: Boolean = false,
@@ -73,7 +74,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var jobsPollingJob: Job? = null
     private var autoInspectJob: Job? = null
     private val autoDownloadedPhoneJobs = mutableSetOf<String>()
-    private val hiddenLocalJobIds = mutableSetOf<String>()
+    private val hiddenLocalJobIds = api.getHiddenJobIds().toMutableSet()
     private val localJobMeta = mutableMapOf<String, Pair<String, Long>>() // workId -> (fileName, createdAt)
 
     private var cachedCloudJobs: List<TransferJob> = emptyList()
@@ -142,6 +143,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             out.getString(LocalDownloadWorker.KEY_ERROR) ?: "تعذّر حفظ الملف على الهاتف."
                         } else null
 
+                        val savedUri = out.getString(LocalDownloadWorker.KEY_SAVED_URI).orEmpty()
+                        val savedMime = out.getString(LocalDownloadWorker.KEY_MIME_TYPE).orEmpty()
                         TransferJob(
                             id = idStr,
                             source = "phone_local",
@@ -155,7 +158,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             errorMessageAr = errMsg,
                             createdAt = created,
                             isLocal = true,
-                            explicitPercent = pct
+                            explicitPercent = pct,
+                            localUri = savedUri,
+                            mimeType = savedMime
                         )
                     }.sortedByDescending { it.createdAt }
                     cachedLocalJobs = mapped
@@ -543,21 +548,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteJob(jobId: String) = viewModelScope.launch {
+        hiddenLocalJobIds.add(jobId)
+        api.addHiddenJobId(jobId)
         val local = cachedLocalJobs.firstOrNull { it.id == jobId }
         if (local != null) {
-            hiddenLocalJobIds.add(jobId)
             runCatching { workManager.cancelWorkById(UUID.fromString(jobId)) }
+            runCatching { workManager.pruneWork() }
             cachedLocalJobs = cachedLocalJobs.filterNot { it.id == jobId }
             publishMergedJobs()
             return@launch
         }
+        cachedCloudJobs = cachedCloudJobs.filterNot { it.id == jobId }
+        publishMergedJobs()
         runCatching { api.deleteJob(jobId) }
-            .onSuccess {
-                cachedCloudJobs = cachedCloudJobs.filterNot { it.id == jobId }
-                publishMergedJobs()
-            }
             .onFailure {
-                _state.update { it.copy(messageAr = "تعذّر حذف العملية.") }
+                _state.update { it.copy(messageAr = "تعذّر حذف العملية من السحابة.") }
             }
     }
 
@@ -567,8 +572,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openDriveFolder(folder: DriveFolder) = viewModelScope.launch {
+        val currentStack = _state.value.driveFolderStack
+        val existingIdx = currentStack.indexOfFirst { it.id == folder.id }
+        val nextStack = if (existingIdx >= 0) {
+            currentStack.take(existingIdx + 1)
+        } else {
+            currentStack + folder
+        }
         _state.update {
             it.copy(
+                driveFolderStack = nextStack,
                 currentDriveFolder = folder,
                 driveFiles = emptyList(),
                 isLoadingDriveFiles = true
@@ -585,7 +598,93 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeDriveFolder() {
-        _state.update { it.copy(currentDriveFolder = null, driveFiles = emptyList(), isLoadingDriveFiles = false) }
+        val currentStack = _state.value.driveFolderStack
+        if (currentStack.size > 1) {
+            val parentStack = currentStack.dropLast(1)
+            val parent = parentStack.last()
+            viewModelScope.launch {
+                _state.update {
+                    it.copy(
+                        driveFolderStack = parentStack,
+                        currentDriveFolder = parent,
+                        driveFiles = emptyList(),
+                        isLoadingDriveFiles = true
+                    )
+                }
+                runCatching { api.listDriveFiles(parent.id, _state.value.driveSort) }
+                    .onSuccess { files ->
+                        _state.update { it.copy(driveFiles = files, isLoadingDriveFiles = false) }
+                    }
+                    .onFailure {
+                        _state.update { it.copy(isLoadingDriveFiles = false) }
+                    }
+            }
+        } else {
+            navigateToDriveRoot()
+        }
+    }
+
+    fun navigateToDriveRoot() {
+        _state.update {
+            it.copy(
+                driveFolderStack = emptyList(),
+                currentDriveFolder = null,
+                driveFiles = emptyList(),
+                isLoadingDriveFiles = false
+            )
+        }
+    }
+
+    suspend fun buildDriveStreamRequest(fileId: String): Pair<String, Map<String, String>>? {
+        val base = api.getServerUrl()
+        val token = runCatching { api.getIdToken(false) }.getOrNull()
+        if (base.isBlank() || token.isNullOrBlank()) return null
+        val encoded = URLEncoder.encode(fileId, "UTF-8")
+        return "$base/api/drive/files/$encoded/download" to mapOf("Authorization" to "Bearer $token")
+    }
+
+    fun pushLocalJobToDrive(job: TransferJob, folderId: String? = null) = viewModelScope.launch {
+        if (job.localUri.isBlank()) {
+            _state.update { it.copy(messageAr = "رابط الملف المحلي غير متوفر لهذه العملية.") }
+            return@launch
+        }
+        _state.update { it.copy(isBusy = true, messageAr = "جارٍ رفع الملف إلى درايف...") }
+        runCatching {
+            api.uploadLocalUriToDrive(
+                context = getApplication(),
+                uriStr = job.localUri,
+                fileName = job.fileName,
+                mimeType = job.mimeType,
+                folderId = folderId ?: _state.value.transferFolderId
+            )
+        }.onSuccess { (_, folderName) ->
+            _state.update { it.copy(isBusy = false, messageAr = "تم رفع الملف بنجاح إلى درايف ($folderName).") }
+            loadFolders()
+        }.onFailure { err ->
+            val msg = if (err is ApiException) err.messageAr else "تعذّر رفع الملف إلى درايف."
+            _state.update { it.copy(isBusy = false, messageAr = msg) }
+        }
+    }
+
+    fun pushLocalJobToTelegram(job: TransferJob) = viewModelScope.launch {
+        if (job.localUri.isBlank()) {
+            _state.update { it.copy(messageAr = "رابط الملف المحلي غير متوفر لهذه العملية.") }
+            return@launch
+        }
+        _state.update { it.copy(isBusy = true, messageAr = "جارٍ إرسال الملف إلى تليجرام...") }
+        runCatching {
+            api.sendLocalUriToTelegram(
+                context = getApplication(),
+                uriStr = job.localUri,
+                fileName = job.fileName,
+                mimeType = job.mimeType
+            )
+        }.onSuccess { okMsg ->
+            _state.update { it.copy(isBusy = false, messageAr = okMsg) }
+        }.onFailure { err ->
+            val msg = if (err is ApiException) err.messageAr else "تعذّر إرسال الملف إلى تليجرام."
+            _state.update { it.copy(isBusy = false, messageAr = msg) }
+        }
     }
 
     fun refreshCurrentDriveFolder() {
@@ -825,7 +924,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (api.getServerUrl().isBlank()) return@launch
         runCatching { api.listJobs() }
             .onSuccess { list ->
-                cachedCloudJobs = list
+                cachedCloudJobs = list.filterNot { hiddenLocalJobIds.contains(it.id) }
                 _state.update { it.copy(serverOnline = true) }
                 publishMergedJobs()
                 val base = api.getServerUrl()

@@ -133,6 +133,8 @@ class LocalDownloadWorker(
             Result.success(
                 Data.Builder()
                     .putString(KEY_FILE_NAME, finalFileName)
+                    .putString(KEY_SAVED_URI, uri.toString())
+                    .putString(KEY_MIME_TYPE, "video/mp4")
                     .putLong(KEY_PROG_BYTES, finalSize)
                     .putLong(KEY_PROG_TOTAL, finalSize)
                     .putInt(KEY_PROG_PERCENT, 100)
@@ -390,6 +392,8 @@ class LocalDownloadWorker(
                 Result.success(
                     Data.Builder()
                         .putString(KEY_FILE_NAME, fileName)
+                        .putString(KEY_SAVED_URI, uri.toString())
+                        .putString(KEY_MIME_TYPE, mimeType)
                         .putLong(KEY_PROG_BYTES, copied)
                         .putLong(KEY_PROG_TOTAL, finalTotal)
                         .putInt(KEY_PROG_PERCENT, 100)
@@ -474,6 +478,7 @@ class LocalDownloadWorker(
         const val KEY_AUDIO_URL = "audio_url"
         const val KEY_FALLBACK_URL = "fallback_url"
         const val KEY_FILE_NAME = "file_name"
+        const val KEY_SAVED_URI = "saved_uri"
         const val KEY_MIME_TYPE = "mime_type"
         const val KEY_AUTH_TOKEN = "auth_token"
         const val KEY_USER_AGENT = "user_agent"
