@@ -108,3 +108,7 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
+
+configurations.all {
+    exclude(group = "com.google.firebase", module = "protolite-well-known-types")
+}
