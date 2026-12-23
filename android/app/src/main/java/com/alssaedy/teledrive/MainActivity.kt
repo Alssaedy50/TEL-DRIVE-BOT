@@ -135,6 +135,7 @@ class MainActivity : ComponentActivity() {
                                         onDestinationChange = viewModel::setDestination,
                                         onQualityChange = viewModel::setQuality,
                                         onSelectTransferFolder = viewModel::setTransferFolder,
+                                        onListSubfolders = viewModel::listSubfolders,
                                         onInspect = { viewModel.inspectUrl(false) },
                                         onStart = viewModel::startTransfer
                                     )

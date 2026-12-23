@@ -635,6 +635,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun listSubfolders(folderId: String): List<DriveFolder> {
+        return runCatching {
+            api.listDriveFiles(folderId, "name_asc")
+                .filter { it.isFolder }
+                .map { DriveFolder(it.id, it.name) }
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun buildDriveStreamRequest(fileId: String): Pair<String, Map<String, String>>? {
         val base = api.getServerUrl()
         val token = runCatching { api.getIdToken(false) }.getOrNull()

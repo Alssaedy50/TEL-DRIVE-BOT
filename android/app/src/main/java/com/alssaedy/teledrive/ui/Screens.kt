@@ -138,6 +138,7 @@ fun HomeScreen(
     onDestinationChange: (String) -> Unit,
     onQualityChange: (String) -> Unit,
     onSelectTransferFolder: (String?, String?) -> Unit,
+    onListSubfolders: suspend (String) -> List<DriveFolder> = { emptyList() },
     onInspect: () -> Unit,
     onStart: () -> Unit
 ) {
@@ -146,47 +147,153 @@ fun HomeScreen(
     var showFolderPicker by remember { mutableStateOf(false) }
 
     if (showFolderPicker) {
+        var pickerStack by remember { mutableStateOf<List<DriveFolder>>(emptyList()) }
+        var pickerItems by remember { mutableStateOf(state.folders) }
+        var pickerLoading by remember { mutableStateOf(false) }
+
+        LaunchedEffect(pickerStack.lastOrNull()?.id) {
+            val current = pickerStack.lastOrNull()
+            if (current == null) {
+                pickerItems = state.folders
+                pickerLoading = false
+            } else {
+                pickerLoading = true
+                pickerItems = onListSubfolders(current.id)
+                pickerLoading = false
+            }
+        }
+
+        val currentParent = pickerStack.lastOrNull()
         AlertDialog(
             onDismissRequest = { showFolderPicker = false },
             containerColor = CardDark,
             titleContentColor = TextPrimary,
             textContentColor = TextSecondary,
-            title = { Text("اختر مجلد الحفظ في درايف", style = MaterialTheme.typography.titleMedium) },
+            title = {
+                Column {
+                    Text("اختر مجلد الحفظ بدقة", style = MaterialTheme.typography.titleMedium)
+                    if (currentParent != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            Text(
+                                "درايف",
+                                fontSize = 11.5.sp,
+                                color = BrandBlue,
+                                modifier = Modifier.clickable { pickerStack = emptyList() }
+                            )
+                            pickerStack.forEachIndexed { i, crumb ->
+                                Text(" ‹ ", fontSize = 11.5.sp, color = TextMuted)
+                                Text(
+                                    crumb.name,
+                                    fontSize = 11.5.sp,
+                                    color = if (i == pickerStack.lastIndex) TextPrimary else BrandBlue,
+                                    fontWeight = if (i == pickerStack.lastIndex) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.clickable { pickerStack = pickerStack.take(i + 1) }
+                                )
+                            }
+                        }
+                    }
+                }
+            },
             text = {
-                if (state.folders.isEmpty()) {
-                    Text("لا توجد مجلدات محمّلة بعد.", style = MaterialTheme.typography.bodySmall)
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 300.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(state.folders, key = { it.id }) { folder ->
-                            val activeId = state.transferFolderId ?: state.profile.settings.defaultFolderId
-                            val isSelected = activeId == folder.id
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isSelected) AccentPillBg else CardElevated,
-                                border = BorderStroke(1.dp, if (isSelected) AccentPillBorder else CardBorder),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        onSelectTransferFolder(folder.id, folder.name)
-                                        showFolderPicker = false
-                                    }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (currentParent != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = AccentPillBg,
+                            border = BorderStroke(1.dp, AccentPillBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val pathLabel = pickerStack.joinToString(" / ") { it.name }
+                                    onSelectTransferFolder(currentParent.id, pathLabel)
+                                    showFolderPicker = false
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "حفظ داخل «${currentParent.name}»",
+                                    color = BrandBlue,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    when {
+                        pickerLoading -> Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = BrandBlue, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                        }
+                        pickerItems.isEmpty() -> Text(
+                            if (currentParent != null) "لا توجد مجلدات فرعية هنا. اضغط «حفظ داخل» بالأعلى." else "لا توجد مجلدات محمّلة بعد.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted
+                        )
+                        else -> LazyColumn(
+                            modifier = Modifier.heightIn(max = 260.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(pickerItems, key = { it.id }) { folder ->
+                                val activeId = state.transferFolderId ?: state.profile.settings.defaultFolderId
+                                val isSelected = activeId == folder.id
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isSelected) AccentPillBg else CardElevated,
+                                    border = BorderStroke(1.dp, if (isSelected) AccentPillBorder else CardBorder),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Rounded.Folder, contentDescription = null, tint = if (isSelected) BrandBlue else TextMuted, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(folder.name, color = if (isSelected) BrandBlue else TextPrimary, modifier = Modifier.weight(1f), fontSize = 13.sp)
-                                    if (isSelected) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(16.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .clickable {
+                                                val pathLabel = (pickerStack + folder).joinToString(" / ") { it.name }
+                                                onSelectTransferFolder(folder.id, pathLabel)
+                                                showFolderPicker = false
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = if (isSelected) BrandBlue else TextMuted, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            folder.name,
+                                            color = if (isSelected) BrandBlue else TextPrimary,
+                                            modifier = Modifier.weight(1f),
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        TextButton(
+                                            onClick = { pickerStack = pickerStack + folder },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Text("فتح ‹", fontSize = 11.sp, color = BrandTeal)
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
+                }
+            },
+            dismissButton = {
+                if (pickerStack.isNotEmpty()) {
+                    TextButton(onClick = { pickerStack = pickerStack.dropLast(1) }) {
+                        Text("رجوع", color = TextSecondary)
                     }
                 }
             },
@@ -743,6 +850,7 @@ private fun JobRowCard(
     onPushToTelegram: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    var menuOpen by remember { mutableStateOf(false) }
     val statusColor = when (job.status) {
         "completed" -> StatusGreen
         "running" -> BrandBlue
@@ -751,160 +859,173 @@ private fun JobRowCard(
         else -> TextMuted
     }
     val pct = job.progressPercent
+    val kind = remember(job.fileName, job.mimeType) { com.alssaedy.teledrive.data.detectMediaKind(job.fileName, job.mimeType) }
+    val canOpenLocal = job.isLocal && job.status == "completed" && job.localUri.isNotBlank()
 
-    RefinedCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                job.fileName,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(8.dp))
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = statusColor.copy(alpha = 0.14f)
-            ) {
-                Text(
-                    if (job.status == "running") "$pct%" else ArabicText.statusLabel(job.status, job.destination),
-                    color = statusColor,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
-        }
-
-        Spacer(Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            MediaTypeBadge(fileName = job.fileName, mimeType = job.mimeType)
-            Text(
-                buildString {
-                    append("الوجهة: ")
-                    append(ArabicText.destinationLabel(job.destination))
-                    if (!job.driveFolderName.isNullOrBlank()) {
-                        append(" • ")
-                        append(job.driveFolderName)
-                    }
-                },
-                style = MaterialTheme.typography.bodySmall,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (job.status == "running") {
-                Text(
-                    ArabicText.statusLabel(job.status, job.destination),
-                    color = BrandBlue,
-                    fontSize = 11.sp
-                )
-            }
-        }
-
-        // Real progress bar + KB/MB numbers + 0..100%
-        if (job.status == "running" || job.status == "paused" || job.status == "completed") {
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = { job.progressFraction },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(4.dp)),
-                color = statusColor,
-                trackColor = CardBorder
-            )
-            Spacer(Modifier.height(5.dp))
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = CardDark,
+        border = BorderStroke(1.dp, CardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { if (canOpenLocal) it.clickable { onPlay() } else it }
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val sizeLabel = when {
-                    job.totalBytes > 0L -> "${ArabicText.formatBytes(job.bytesTransferred)} / ${ArabicText.formatBytes(job.totalBytes)}"
-                    job.bytesTransferred > 0L -> ArabicText.formatBytes(job.bytesTransferred)
-                    else -> "0 ك.ب"
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(mediaKindColor(kind).copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(mediaKindIcon(kind), contentDescription = null, tint = mediaKindColor(kind), modifier = Modifier.size(18.dp))
                 }
-                Text(
-                    "$sizeLabel  ($pct%)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                    fontSize = 11.5.sp
-                )
-                if (job.speedBps > 0L && job.status == "running") {
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "${ArabicText.formatBytes(job.speedBps)}/ث",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = BrandTeal,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium
+                        job.fileName,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = TextPrimary
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            kind.labelAr,
+                            fontSize = 10.sp,
+                            color = mediaKindColor(kind),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text("•", fontSize = 10.sp, color = TextMuted)
+                        Text(
+                            buildString {
+                                append(ArabicText.destinationLabel(job.destination))
+                                if (!job.driveFolderName.isNullOrBlank()) {
+                                    append(" / ")
+                                    append(job.driveFolderName)
+                                }
+                            },
+                            fontSize = 10.5.sp,
+                            color = TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = statusColor.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        if (job.status == "running") "$pct%" else ArabicText.statusLabel(job.status, job.destination),
+                        color = statusColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
+                Box {
+                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                        containerColor = CardElevated
+                    ) {
+                        if (canOpenLocal) {
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = BrandBlue, modifier = Modifier.size(18.dp)) },
+                                text = { Text("تشغيل داخل التطبيق", color = TextPrimary, fontSize = 12.5.sp) },
+                                onClick = { menuOpen = false; onPlay() }
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Rounded.OpenInNew, null, tint = BrandTeal, modifier = Modifier.size(18.dp)) },
+                                text = { Text("فتح في مشغّل خارجي", color = TextPrimary, fontSize = 12.5.sp) },
+                                onClick = { menuOpen = false; openInExternalPlayer(context, job.localUri, job.mimeType, job.fileName) }
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Rounded.CloudUpload, null, tint = BrandBlue, modifier = Modifier.size(18.dp)) },
+                                text = { Text("رفع إلى درايف", color = TextPrimary, fontSize = 12.5.sp) },
+                                onClick = { menuOpen = false; onPushToDrive() }
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Send, null, tint = BrandTeal, modifier = Modifier.size(18.dp)) },
+                                text = { Text("إرسال إلى تليجرام", color = TextPrimary, fontSize = 12.5.sp) },
+                                onClick = { menuOpen = false; onPushToTelegram() }
+                            )
+                        }
+                        if (job.status == "running" || job.status == "queued") {
+                            if (!job.isLocal) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Rounded.Pause, null, tint = StatusAmber, modifier = Modifier.size(18.dp)) },
+                                    text = { Text(ArabicText.BTN_PAUSE, color = TextPrimary, fontSize = 12.5.sp) },
+                                    onClick = { menuOpen = false; onAction(job.id, "pause") }
+                                )
+                            }
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Rounded.Close, null, tint = StatusRed, modifier = Modifier.size(18.dp)) },
+                                text = { Text(ArabicText.BTN_CANCEL, color = StatusRed, fontSize = 12.5.sp) },
+                                onClick = { menuOpen = false; onAction(job.id, "cancel") }
+                            )
+                        } else if ((job.status == "paused" || job.status == "failed") && !job.isLocal) {
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = BrandTeal, modifier = Modifier.size(18.dp)) },
+                                text = { Text(ArabicText.BTN_RESUME, color = TextPrimary, fontSize = 12.5.sp) },
+                                onClick = { menuOpen = false; onAction(job.id, "resume") }
+                            )
+                        }
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = StatusRed, modifier = Modifier.size(18.dp)) },
+                            text = { Text(ArabicText.BTN_DELETE, color = StatusRed, fontSize = 12.5.sp) },
+                            onClick = { menuOpen = false; onDelete(job.id) }
+                        )
+                    }
+                }
             }
-        }
 
-        if (!job.errorMessageAr.isNullOrBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text(job.errorMessageAr, color = StatusRed, fontSize = 11.5.sp)
-        }
+            if (job.status == "running" || job.status == "paused" || job.status == "completed") {
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { job.progressFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = statusColor,
+                    trackColor = CardBorder
+                )
+                Spacer(Modifier.height(3.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val sizeLabel = when {
+                        job.totalBytes > 0L -> "${ArabicText.formatBytes(job.bytesTransferred)} / ${ArabicText.formatBytes(job.totalBytes)}"
+                        job.bytesTransferred > 0L -> ArabicText.formatBytes(job.bytesTransferred)
+                        else -> "0 ك.ب"
+                    }
+                    Text("$sizeLabel ($pct%)", fontSize = 10.5.sp, color = TextSecondary)
+                    if (job.speedBps > 0L && job.status == "running") {
+                        Text("${ArabicText.formatBytes(job.speedBps)}/ث", fontSize = 10.5.sp, color = BrandTeal, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
 
-        Spacer(Modifier.height(6.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (job.status == "running" || job.status == "queued") {
-                if (!job.isLocal) {
-                    MiniActionButton(ArabicText.BTN_PAUSE, Icons.Rounded.Pause) {
-                        onAction(job.id, "pause")
-                    }
-                    Spacer(Modifier.width(4.dp))
-                }
-                MiniActionButton(ArabicText.BTN_CANCEL, Icons.Rounded.Close, StatusRed) {
-                    onAction(job.id, "cancel")
-                }
-            } else if ((job.status == "paused" || job.status == "failed") && !job.isLocal) {
-                MiniActionButton(ArabicText.BTN_RESUME, Icons.Rounded.PlayArrow, BrandTeal) {
-                    onAction(job.id, "resume")
-                }
-                Spacer(Modifier.width(4.dp))
-                MiniActionButton(ArabicText.BTN_DELETE, Icons.Rounded.DeleteOutline, StatusRed) {
-                    onDelete(job.id)
-                }
-            } else {
-                if (job.isLocal && job.status == "completed" && job.localUri.isNotBlank()) {
-                    MiniActionButton("تشغيل", Icons.Rounded.PlayArrow, BrandBlue) {
-                        onPlay()
-                    }
-                    Spacer(Modifier.width(2.dp))
-                    MiniActionButton("خارجي", Icons.Rounded.OpenInNew, BrandTeal) {
-                        openInExternalPlayer(context, job.localUri, job.mimeType, job.fileName)
-                    }
-                    Spacer(Modifier.width(2.dp))
-                    MiniActionButton("لدرايف", Icons.Rounded.CloudUpload, BrandBlue) {
-                        onPushToDrive()
-                    }
-                    Spacer(Modifier.width(2.dp))
-                    MiniActionButton("لتليجرام", Icons.Rounded.Send, BrandTeal) {
-                        onPushToTelegram()
-                    }
-                    Spacer(Modifier.width(2.dp))
-                }
-                MiniActionButton(ArabicText.BTN_DELETE, Icons.Rounded.DeleteOutline, TextMuted) {
-                    onDelete(job.id)
-                }
+            if (!job.errorMessageAr.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(job.errorMessageAr, color = StatusRed, fontSize = 10.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -1283,6 +1404,56 @@ fun DriveFoldersScreen(
             }
         }
 
+        if (openFolder != null && !state.isLoadingDriveFiles && state.driveFiles.isNotEmpty()) {
+            item {
+                val counts = remember(state.driveFiles) {
+                    var folders = 0; var videos = 0; var audios = 0; var images = 0; var pdfs = 0; var others = 0; var totalSize = 0L
+                    state.driveFiles.forEach { f ->
+                        totalSize += f.size
+                        when (com.alssaedy.teledrive.data.detectMediaKind(f.name, f.mimeType, f.isFolder)) {
+                            com.alssaedy.teledrive.data.MediaKind.FOLDER -> folders++
+                            com.alssaedy.teledrive.data.MediaKind.VIDEO -> videos++
+                            com.alssaedy.teledrive.data.MediaKind.AUDIO -> audios++
+                            com.alssaedy.teledrive.data.MediaKind.IMAGE -> images++
+                            com.alssaedy.teledrive.data.MediaKind.PDF -> pdfs++
+                            else -> others++
+                        }
+                    }
+                    buildList {
+                        add("الكل: ${state.driveFiles.size}")
+                        if (totalSize > 0L) add(ArabicText.formatBytes(totalSize))
+                        if (folders > 0) add("مجلدات: $folders")
+                        if (videos > 0) add("فيديو: $videos")
+                        if (audios > 0) add("صوت: $audios")
+                        if (images > 0) add("صور: $images")
+                        if (pdfs > 0) add("PDF: $pdfs")
+                        if (others > 0) add("أخرى: $others")
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    counts.forEach { label ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = CardElevated,
+                            border = BorderStroke(0.8.dp, CardBorder)
+                        ) {
+                            Text(
+                                label,
+                                fontSize = 10.5.sp,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (openFolder != null) {
             if (state.isLoadingDriveFiles) {
                 item {
@@ -1443,51 +1614,59 @@ private fun DriveFileRowCard(
     onMove: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     val kind = remember(file.name, file.mimeType) { com.alssaedy.teledrive.data.detectMediaKind(file.name, file.mimeType) }
     val icon = mediaKindIcon(kind)
     val iconTint = mediaKindColor(kind)
-    RefinedCard(onClick = onPlay) {
+    Surface(
+        shape = RoundedCornerShape(11.dp),
+        color = CardDark,
+        border = BorderStroke(1.dp, CardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onPlay() }
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(CardElevated),
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(iconTint.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
+                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(9.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     file.name,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
                     fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = TextPrimary
                 )
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(2.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    MediaTypeBadge(fileName = file.name, mimeType = file.mimeType)
+                    Text(kind.labelAr, fontSize = 10.sp, color = iconTint, fontWeight = FontWeight.SemiBold)
                     if (file.size > 0L) {
-                        Text(
-                            ArabicText.formatBytes(file.size),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted
-                        )
+                        Text("•", fontSize = 10.sp, color = TextMuted)
+                        Text(ArabicText.formatBytes(file.size), fontSize = 10.5.sp, color = TextMuted)
                     }
                 }
             }
             Box {
-                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = null, tint = TextMuted, modifier = Modifier.size(19.dp))
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp))
                 }
                 DropdownMenu(
                     expanded = menuOpen,
@@ -1495,76 +1674,45 @@ private fun DriveFileRowCard(
                     containerColor = CardElevated
                 ) {
                     DropdownMenuItem(
-                        text = { Text("تغيير الاسم", color = TextPrimary, fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = BrandBlue, modifier = Modifier.size(18.dp)) },
+                        text = { Text("تشغيل / معاينة", color = TextPrimary, fontSize = 12.5.sp) },
+                        onClick = { menuOpen = false; onPlay() }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.OpenInNew, null, tint = BrandTeal, modifier = Modifier.size(18.dp)) },
+                        text = { Text("فتح في مشغّل خارجي", color = TextPrimary, fontSize = 12.5.sp) },
+                        onClick = {
+                            menuOpen = false
+                            openInExternalPlayer(context, "https://drive.google.com/file/d/${file.id}/view", file.mimeType, file.name)
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Download, null, tint = BrandBlue, modifier = Modifier.size(18.dp)) },
+                        text = { Text("تنزيل للهاتف", color = TextPrimary, fontSize = 12.5.sp) },
+                        onClick = { menuOpen = false; onDownload() }
+                    )
+                    if (telegramLinked) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Send, null, tint = BrandTeal, modifier = Modifier.size(18.dp)) },
+                            text = { Text("إرسال لتليجرام", color = TextPrimary, fontSize = 12.5.sp) },
+                            onClick = { menuOpen = false; onSendTelegram() }
+                        )
+                    }
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = TextSecondary, modifier = Modifier.size(18.dp)) },
+                        text = { Text("تغيير الاسم", color = TextPrimary, fontSize = 12.5.sp) },
                         onClick = { menuOpen = false; onRename() }
                     )
                     DropdownMenuItem(
-                        text = { Text("نقل إلى مجلد آخر", color = TextPrimary, fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Rounded.DriveFileMove, null, tint = TextSecondary, modifier = Modifier.size(18.dp)) },
+                        text = { Text("نقل إلى مجلد آخر", color = TextPrimary, fontSize = 12.5.sp) },
                         onClick = { menuOpen = false; onMove() }
                     )
                     DropdownMenuItem(
-                        text = { Text("حذف", color = StatusRed, fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = StatusRed, modifier = Modifier.size(18.dp)) },
+                        text = { Text("حذف", color = StatusRed, fontSize = 12.5.sp) },
                         onClick = { menuOpen = false; onDelete() }
                     )
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            OutlinedButton(
-                onClick = onPlay,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, AccentPillBorder),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = AccentPillBg.copy(alpha = 0.5f),
-                    contentColor = BrandBlue
-                ),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(36.dp)
-            ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("تشغيل", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-            }
-            OutlinedButton(
-                onClick = onDownload,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, AccentPillBorder),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = AccentPillBg.copy(alpha = 0.5f),
-                    contentColor = BrandBlue
-                ),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(36.dp)
-            ) {
-                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(5.dp))
-                Text("للهاتف", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
-            if (telegramLinked) {
-                OutlinedButton(
-                    onClick = onSendTelegram,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, CardBorder),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = CardElevated,
-                        contentColor = TextSecondary
-                    ),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(36.dp)
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("لتليجرام", fontSize = 12.sp)
                 }
             }
         }

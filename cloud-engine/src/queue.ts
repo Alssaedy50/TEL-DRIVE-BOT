@@ -439,7 +439,8 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
           user.telegramChatId,
           tmpPath,
           job.fileName || safeName,
-          `تم الإرسال من درايف: ${job.fileName || safeName}`
+          `تم الإرسال من درايف: ${job.fileName || safeName}`,
+          (b, s) => reportProgress(b, s, job.driveFolderName || 'تليجرام')
         );
         job.status = 'completed';
         job.bytesTransferred = job.totalBytes || copied;
@@ -473,7 +474,8 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
           user.telegramChatId,
           downloaded.filePath,
           downloaded.fileName,
-          `اكتمل التحميل: ${downloaded.fileName}`
+          `اكتمل التحميل: ${downloaded.fileName}`,
+          (b, s) => reportProgress(b, s, job.driveFolderName || 'تليجرام')
         );
         job.status = 'completed';
         job.bytesTransferred = downloaded.sizeBytes;

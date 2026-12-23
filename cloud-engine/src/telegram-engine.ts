@@ -625,10 +625,14 @@ export async function sendLocalFileToTelegram(
   chatId: number,
   filePath: string,
   fileName: string,
-  captionAr: string
+  captionAr: string,
+  onProgress?: (bytesTransferred: number, speedBps: number) => Promise<void> | void
 ): Promise<void> {
   const stat = fs.statSync(filePath);
-  if (CONFIG.telegramBotToken && stat.size <= 49 * 1024 * 1024) {
+  const startTime = Date.now();
+  let lastEmitAt = 0;
+
+  if (CONFIG.telegramBotToken && stat.size <= 49 * 1024 * 1024 && !onProgress) {
     const lower = fileName.toLowerCase();
     const isVideo = lower.endsWith('.mp4') || lower.endsWith('.mkv') || lower.endsWith('.mov');
     const isAudio = lower.endsWith('.m4a') || lower.endsWith('.mp3');
@@ -662,6 +666,17 @@ export async function sendLocalFileToTelegram(
     caption: captionAr,
     forceDocument: stat.size > 50 * 1024 * 1024,
     attributes: [new Api.DocumentAttributeFilename({ fileName })],
+    progressCallback: (progress: number) => {
+      if (!onProgress) return;
+      const now = Date.now();
+      if (progress < 1 && now - lastEmitAt < 1800) return;
+      lastEmitAt = now;
+      const clamped = Math.max(0, Math.min(1, Number(progress) || 0));
+      const bytes = Math.round(stat.size * clamped);
+      const elapsedSec = Math.max(0.25, (now - startTime) / 1000);
+      const speed = Math.round(bytes / elapsedSec);
+      Promise.resolve(onProgress(bytes, speed)).catch(() => {});
+    },
   });
 }
 
