@@ -87,7 +87,7 @@ class YoutubeDirectExtractor {
         val player = fetchPlayerJson(videoId) ?: return@withContext null
         val details = player.optJSONObject("videoDetails")
         val title = details?.optString("title")?.takeIf { it.isNotBlank() } ?: "فيديو من يوتيوب"
-        val durationSec = details?.optString("lengthSeconds")?.toLongOrNull() ?: 0L
+        val durationSec = details?.optString("lengthSeconds")?.toIntOrNull() ?: 0
         val sd = player.optJSONObject("streamingData") ?: return@withContext null
 
         val formatsArr = sd.optJSONArray("formats") ?: JSONArray()
