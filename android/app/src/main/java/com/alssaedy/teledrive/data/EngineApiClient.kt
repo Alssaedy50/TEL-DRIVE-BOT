@@ -28,7 +28,8 @@ class EngineApiClient(context: Context? = null) {
 
     fun getServerUrl(): String {
         val saved = prefs?.getString(KEY_SERVER_URL, "")?.trim().orEmpty()
-        val raw = saved.ifBlank { BuildConfig.API_BASE_URL.trim() }
+        val migrated = if (saved.contains("tel-drive-bot.alssaedy50.workers.dev", ignoreCase = true)) "" else saved
+        val raw = migrated.ifBlank { BuildConfig.API_BASE_URL.trim() }
         return raw.trimEnd('/')
     }
 
