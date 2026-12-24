@@ -8,6 +8,9 @@ import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.alssaedy.teledrive.TeleDriveApp
 import com.alssaedy.teledrive.data.ApiException
 import com.alssaedy.teledrive.data.EngineApiClient
@@ -47,23 +50,18 @@ class LocalUploadWorker(
 
         var lastNotifPct = -1
         var finalBytes = totalBytes
+        val progressScope = CoroutineScope(Dispatchers.Default)
         val progressCb: (Long, Long, Long) -> Unit = { uploaded, total, speed ->
             val effectiveTotal = maxOf(total, totalBytes, uploaded)
             finalBytes = effectiveTotal
             val pct = if (effectiveTotal > 0L) ((uploaded * 100L) / effectiveTotal).toInt().coerceIn(1, 99) else 50
-            setProgressAsync(
-                Data.Builder()
-                    .putString(LocalDownloadWorker.KEY_FILE_NAME, fileName)
-                    .putString(KEY_TARGET, target)
-                    .putLong(LocalDownloadWorker.KEY_PROG_BYTES, uploaded)
-                    .putLong(LocalDownloadWorker.KEY_PROG_TOTAL, effectiveTotal)
-                    .putLong(LocalDownloadWorker.KEY_PROG_SPEED, speed)
-                    .putInt(LocalDownloadWorker.KEY_PROG_PERCENT, pct)
-                    .build()
-            )
-            if (pct != lastNotifPct && pct % 4 == 0) {
-                lastNotifPct = pct
-                runCatching { setForegroundAsync(createForegroundInfo(fileName, destLabel, pct)) }
+            val shouldNotif = pct != lastNotifPct && pct % 4 == 0
+            if (shouldNotif) lastNotifPct = pct
+            progressScope.launch {
+                runCatching { emitProgress(fileName, uploaded, effectiveTotal, speed, pct, target) }
+                if (shouldNotif) {
+                    runCatching { setForeground(createForegroundInfo(fileName, destLabel, pct)) }
+                }
             }
         }
 
