@@ -427,6 +427,7 @@ async function ingestTelegramUpdateInFirestore(update, env, overrideFolder = nul
       quality: settings.defaultQuality || '720',
       driveFolderId: (overrideFolder && overrideFolder.folderId !== undefined) ? overrideFolder.folderId : (settings.defaultFolderId || null),
       driveFolderName: (overrideFolder && overrideFolder.folderName) ? overrideFolder.folderName : (settings.defaultFolderName || 'ملفات تليجرام'),
+      explicitFolder: Boolean(overrideFolder && overrideFolder.explicitFolder),
       driveResumableUri: null,
       driveFileId: null,
       driveWebViewLink: null,
@@ -462,6 +463,7 @@ async function ingestTelegramUpdateInFirestore(update, env, overrideFolder = nul
       quality: settings.defaultQuality || '720',
       driveFolderId: (overrideFolder && overrideFolder.folderId !== undefined) ? overrideFolder.folderId : (settings.defaultFolderId || null),
       driveFolderName: (overrideFolder && overrideFolder.folderName) ? overrideFolder.folderName : (settings.defaultFolderName || 'ملفات تليجرام'),
+      explicitFolder: Boolean(overrideFolder && overrideFolder.explicitFolder),
       driveResumableUri: null,
       driveFileId: null,
       driveWebViewLink: null,
@@ -822,6 +824,78 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
       return true;
     }
 
+    if (data.startsWith('tgdir:')) {
+      const parts = data.split(':');
+      const shortId = parts[1] || '';
+      const action = parts[2] || '';
+      const pending = shortId ? await fsGet(env, `pending_tg_uploads/${shortId}`) : null;
+      if (!pending || !pending.update) {
+        await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+          chat_id: chatId,
+          ...(msgId ? { message_id: msgId } : {}),
+          text: 'انتهت صلاحية هذا الطلب، أعد إرسال الملف أو الرابط.',
+        });
+        return true;
+      }
+      const stack = Array.isArray(pending.stack) ? [...pending.stack] : [];
+      if (action === 'up') {
+        if (stack.length > 0) stack.pop();
+      } else if (action.startsWith('i')) {
+        const idx = Number(action.slice(1));
+        const list = Array.isArray(pending.folders) ? pending.folders : [];
+        if (Number.isInteger(idx) && list[idx]) {
+          stack.push({ id: list[idx].id, name: list[idx].name });
+        }
+      }
+      const current = stack.length > 0 ? stack[stack.length - 1] : null;
+      const parentId = current ? current.id : 'root';
+      try {
+        const accessToken = await getValidDriveAccessToken(user, env);
+        const safeParent = String(parentId).replace(/'/g, '');
+        const q = encodeURIComponent(`'${safeParent}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+        const r = await fetch(
+          `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&orderBy=modifiedTime%20desc&pageSize=12`,
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        );
+        const d = await r.json().catch(() => ({}));
+        const folders = (Array.isArray(d.files) ? d.files : []).map((f) => ({ id: String(f.id), name: String(f.name || '') }));
+        await fsSet(env, `pending_tg_uploads/${shortId}`, {
+          ...pending,
+          folders,
+          stack,
+          expiresAt: Date.now() + 2 * 60 * 60 * 1000,
+        }, false);
+        const rows = [];
+        if (current) {
+          rows.push([{ text: `✅ حفظ هنا (${current.name.slice(0, 26)})`, callback_data: `tgpick:${shortId}:cur` }]);
+        } else {
+          const defName = user.settings?.defaultFolderName || 'ملفات تليجرام';
+          rows.push([{ text: `⭐ الافتراضي (${defName.slice(0, 26)})`, callback_data: `tgpick:${shortId}:default` }]);
+        }
+        for (let i = 0; i < folders.length; i++) {
+          rows.push([
+            { text: `✅ ${folders[i].name.slice(0, 20)}`, callback_data: `tgpick:${shortId}:i${i}` },
+            { text: '📂 فتح', callback_data: `tgdir:${shortId}:i${i}` },
+          ]);
+        }
+        const footer = [];
+        if (stack.length > 0) footer.push({ text: '⬅️ رجوع', callback_data: `tgdir:${shortId}:up` });
+        footer.push({ text: '✖ إلغاء', callback_data: `tgpick:${shortId}:cancel` });
+        rows.push(footer);
+        const pathLabel = stack.length > 0 ? stack.map((x) => x.name).join(' / ') : 'درايف';
+        await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+          chat_id: chatId,
+          ...(msgId ? { message_id: msgId } : {}),
+          text: `المسار: ${pathLabel}
+اختر مجلداً للحفظ أو اضغط 📂 لتصفح المجلدات الفرعية:`,
+          reply_markup: { inline_keyboard: rows },
+        });
+      } catch {
+        await tgApi(botToken, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'تعذّر قراءة المجلدات الفرعية.' });
+      }
+      return true;
+    }
+
     if (data.startsWith('tgpick:')) {
       const parts = data.split(':');
       const shortId = parts[1] || '';
@@ -846,18 +920,32 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
       }
       let folderId = user.settings?.defaultFolderId || null;
       let folderName = user.settings?.defaultFolderName || 'ملفات تليجرام';
-      if (choice.startsWith('i')) {
+      let explicitFolder = false;
+      if (choice === 'cur') {
+        const stack = Array.isArray(pending.stack) ? pending.stack : [];
+        const current = stack.length > 0 ? stack[stack.length - 1] : null;
+        if (current) {
+          folderId = current.id;
+          folderName = stack.map((x) => x.name).join(' / ');
+          explicitFolder = true;
+        }
+      } else if (choice.startsWith('i')) {
         const idx = Number(choice.slice(1));
         const list = Array.isArray(pending.folders) ? pending.folders : [];
+        const stack = Array.isArray(pending.stack) ? pending.stack : [];
         if (Number.isInteger(idx) && list[idx]) {
           folderId = list[idx].id || folderId;
-          folderName = list[idx].name || folderName;
+          folderName = stack.length > 0
+            ? [...stack.map((x) => x.name), list[idx].name].join(' / ')
+            : (list[idx].name || folderName);
+          explicitFolder = true;
         }
       }
       await fsDelete(env, `pending_tg_uploads/${shortId}`).catch(() => {});
       const queued = await ingestTelegramUpdateInFirestore(pending.update, env, {
         folderId,
         folderName,
+        explicitFolder,
         botStatusMessageId: msgId || null,
       });
       if (queued) {
@@ -866,7 +954,7 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
           ...(msgId ? { message_id: msgId } : {}),
           text: `تم اختيار المجلد: ${folderName}\nجارٍ النقل السحابي الآن...`,
         });
-        await dispatchCloudWorker(env, { max_minutes: '180' }).catch(() => {});
+        await dispatchCloudWorker(env, { max_minutes: '40' }).catch(() => {});
       } else {
         await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
           chat_id: chatId,
@@ -921,17 +1009,17 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
         chatId,
         update,
         folders,
+        stack: [],
         createdAt: Date.now(),
+        expiresAt: Date.now() + 2 * 60 * 60 * 1000,
       }, false);
       const defName = user.settings?.defaultFolderName || 'ملفات تليجرام';
       const rows = [[{ text: `⭐ الافتراضي (${defName.slice(0, 26)})`, callback_data: `tgpick:${shortId}:default` }]];
-      for (let i = 0; i < folders.length; i += 2) {
-        const pair = [];
-        pair.push({ text: `📁 ${folders[i].name.slice(0, 22)}`, callback_data: `tgpick:${shortId}:i${i}` });
-        if (folders[i + 1]) {
-          pair.push({ text: `📁 ${folders[i + 1].name.slice(0, 22)}`, callback_data: `tgpick:${shortId}:i${i + 1}` });
-        }
-        rows.push(pair);
+      for (let i = 0; i < folders.length; i++) {
+        rows.push([
+          { text: `✅ ${folders[i].name.slice(0, 20)}`, callback_data: `tgpick:${shortId}:i${i}` },
+          { text: '📂 فتح', callback_data: `tgdir:${shortId}:i${i}` },
+        ]);
       }
       rows.push([{ text: '✖ إلغاء', callback_data: `tgpick:${shortId}:cancel` }]);
       const label = (doc && doc.file_name) || (urlMatch ? 'الرابط' : 'الملف');
@@ -1038,7 +1126,7 @@ export default {
         const edgeBotReady = Boolean(await getBotToken(env).catch(() => ''));
         return jsonResp({
           ok: true,
-          ver: '1.2.13',
+          ver: '1.2.17',
           edgeBotReady,
           mode: 'github-actions-bridge',
           botUsername: (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim(),
@@ -1231,11 +1319,11 @@ export default {
             try {
               const queuedDirectly = await ingestTelegramUpdateInFirestore(parsed, env);
               if (queuedDirectly) {
-                await dispatchCloudWorker(env, { max_minutes: '180' });
+                await dispatchCloudWorker(env, { max_minutes: '40' });
                 return;
               }
             } catch {}
-            await dispatchCloudWorker(env, { telegram_update: rawBody, max_minutes: '180' });
+            await dispatchCloudWorker(env, { telegram_update: rawBody, max_minutes: '40' });
           })()
         );
         return jsonResp({ ok: true });
@@ -1248,7 +1336,7 @@ export default {
         const body = await request.json().catch(() => ({}));
         const ghRes = await dispatchCloudWorker(env, {
           job_id: typeof body.jobId === 'string' ? body.jobId : '',
-          max_minutes: '180',
+          max_minutes: '40',
         });
         return ghRes.ok
           ? jsonResp({ ok: true, dispatched: true })
@@ -1851,6 +1939,7 @@ export default {
             quality,
             driveFolderId: body.folderId || user.settings.defaultFolderId || null,
             driveFolderName: body.folderName || user.settings.defaultFolderName || 'درايف',
+            explicitFolder: Boolean(body.folderId),
             errorMessageAr: null,
             createdAt: now,
             updatedAt: now,
@@ -1858,7 +1947,7 @@ export default {
 
           await fsSet(env, `jobs/${jobId}`, job, false);
           ctx.waitUntil(
-            dispatchCloudWorker(env, { job_id: jobId, max_minutes: '180' })
+            dispatchCloudWorker(env, { job_id: jobId, max_minutes: '40' })
           );
           return jsonResp({ ok: true, job });
         }
@@ -1886,7 +1975,7 @@ export default {
               true
             );
             ctx.waitUntil(
-              dispatchCloudWorker(env, { job_id: jobId, max_minutes: '180' })
+              dispatchCloudWorker(env, { job_id: jobId, max_minutes: '40' })
             );
           }
           return jsonResp({ ok: true });

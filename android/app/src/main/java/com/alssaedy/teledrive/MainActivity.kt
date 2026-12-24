@@ -167,6 +167,7 @@ class MainActivity : ComponentActivity() {
                                         onSendFileToTelegram = viewModel::sendDriveFileToTelegram,
                                         onRenameItem = viewModel::renameDriveItem,
                                         onMoveItem = viewModel::moveDriveItem,
+                                        onListSubfolders = viewModel::listSubfolders,
                                         onDeleteItem = viewModel::deleteDriveItem,
                                         onLinkDrive = launchDriveAuthorization
                                     )

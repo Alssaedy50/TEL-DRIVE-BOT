@@ -66,6 +66,8 @@ export interface TransferJob {
   driveResumableUri?: string | null;
   driveFileId?: string | null;
   driveWebViewLink?: string | null;
+  explicitFolder?: boolean;
+  retryCount?: number;
 
   errorMessageAr?: string | null;
   createdAt: number;

@@ -274,6 +274,72 @@ export async function listQueuedJobs(limitCount: number = 25): Promise<TransferJ
     .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 }
 
+export async function reapStaleRunningJobs(maxAgeMs: number = 12 * 60 * 1000): Promise<number> {
+  try {
+    const snap = await getDb()
+      .collection('jobs')
+      .where('status', '==', 'running')
+      .limit(30)
+      .get();
+    const now = Date.now();
+    let reaped = 0;
+    for (const doc of snap.docs) {
+      const job = doc.data() as TransferJob;
+      const lastTouch = Number(job.updatedAt || job.createdAt || 0);
+      if (now - lastTouch < maxAgeMs) continue;
+      const retries = Number(job.retryCount || 0);
+      if (retries < 2) {
+        await doc.ref.set(
+          {
+            status: 'queued',
+            retryCount: retries + 1,
+            speedBps: 0,
+            errorMessageAr: null,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      } else {
+        await doc.ref.set(
+          {
+            status: 'failed',
+            speedBps: 0,
+            errorMessageAr: 'انتهت مهلة النقل السحابي بعد عدة محاولات. أعد المحاولة لاحقاً.',
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      }
+      reaped++;
+    }
+    return reaped;
+  } catch (err) {
+    console.warn('[Firestore] reapStaleRunningJobs failed:', (err as Error).message);
+    return 0;
+  }
+}
+
+export async function cleanupExpiredPendingTgUploads(ttlMs: number = 2 * 60 * 60 * 1000): Promise<number> {
+  try {
+    const snap = await getDb().collection('pending_tg_uploads').limit(50).get();
+    const now = Date.now();
+    let deleted = 0;
+    for (const doc of snap.docs) {
+      const data = doc.data() as any;
+      const exp = Number(data?.expiresAt || 0);
+      const created = Number(data?.createdAt || 0);
+      const isExpired = (exp > 0 && now > exp) || (created > 0 && now - created > ttlMs);
+      if (isExpired) {
+        await doc.ref.delete().catch(() => {});
+        deleted++;
+      }
+    }
+    return deleted;
+  } catch {
+    return 0;
+  }
+}
+
 export async function deleteJobDoc(jobId: string): Promise<void> {
   await getDb().collection('jobs').doc(jobId).delete();
 }
@@ -282,7 +348,8 @@ export async function sendPushNotification(
   fcmToken: string | null | undefined,
   title: string,
   body: string,
-  data?: Record<string, string>
+  data?: Record<string, string>,
+  uid?: string
 ): Promise<void> {
   if (!fcmToken) return;
   try {
@@ -295,8 +362,23 @@ export async function sendPushNotification(
         priority: 'high',
       },
     });
-  } catch (err) {
-    console.warn('[FCM] Failed to send notification:', (err as Error).message);
+  } catch (err: any) {
+    const code = String(err?.code || err?.errorInfo?.code || '');
+    const msg = String(err?.message || '');
+    console.warn('[FCM] Failed to send notification:', msg);
+    if (
+      uid &&
+      (code.includes('registration-token-not-registered') ||
+        msg.includes('NotRegistered') ||
+        msg.includes('Requested entity was not found'))
+    ) {
+      await getDb()
+        .collection('users')
+        .doc(uid)
+        .set({ fcmToken: null, updatedAt: Date.now() }, { merge: true })
+        .catch(() => {});
+      console.log(`[FCM] Cleared stale token for user ${uid}`);
+    }
   }
 }
 

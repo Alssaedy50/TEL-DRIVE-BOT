@@ -280,12 +280,13 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
   try {
     if (job.source === 'telegram_file') {
       // Zero-Disk Streaming: Telegram MTProto -> Google Drive (>1 GB safe + resumable)
+      const useAutoCat = job.explicitFolder ? false : user.settings.autoCategorize;
       const folder = await resolveTargetFolder(
         user.uid,
         job.driveFolderId || user.settings.defaultFolderId,
         job.driveFolderName || user.settings.defaultFolderName,
         job.mimeType,
-        user.settings.autoCategorize
+        useAutoCat
       );
       job.driveFolderId = folder.id;
       job.driveFolderName = folder.name;
@@ -305,7 +306,7 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
               AR.bot.duplicateNotice(job.fileName, folder.name)
             );
           }
-          await sendPushNotification(user.fcmToken, 'الملف موجود مسبقاً', `${job.fileName} في ${folder.name}`);
+          await sendPushNotification(user.fcmToken, 'الملف موجود مسبقاً', `${job.fileName} في ${folder.name}`, { jobId: job.id }, user.uid);
           return;
         }
       }
@@ -390,7 +391,7 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
       }
       await sendPushNotification(user.fcmToken, 'اكتمل النقل إلى درايف', job.fileName, {
         jobId: job.id,
-      });
+      }, user.uid);
       return;
     }
 
@@ -447,7 +448,7 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
         await saveJob(job);
         await sendPushNotification(user.fcmToken, 'تم الإرسال إلى تليجرام', job.fileName, {
           jobId: job.id,
-        });
+        }, user.uid);
       } finally {
         try { fs.unlinkSync(tmpPath); } catch {}
       }
@@ -482,14 +483,15 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
         await saveJob(job);
         await sendPushNotification(user.fcmToken, 'تم الإرسال إلى تليجرام', downloaded.fileName, {
           jobId: job.id,
-        });
+        }, user.uid);
       } else {
+        const useAutoCat = job.explicitFolder ? false : user.settings.autoCategorize;
         const folder = await resolveTargetFolder(
           user.uid,
           job.driveFolderId || user.settings.defaultFolderId,
           job.driveFolderName || user.settings.defaultFolderName,
           downloaded.mimeType,
-          user.settings.autoCategorize
+          useAutoCat
         );
         const sessionUri = await createResumableUploadSession(
           user.uid,
@@ -515,7 +517,7 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
         await saveJob(job);
         await sendPushNotification(user.fcmToken, 'اكتمل الحفظ في درايف', downloaded.fileName, {
           jobId: job.id,
-        });
+        }, user.uid);
       }
     } finally {
       downloaded.cleanup();

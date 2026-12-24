@@ -89,10 +89,10 @@ class LocalDownloadWorker(
         expectedBytes: Long,
         userAgent: String
     ): Result {
-        val stamp = System.currentTimeMillis()
-        val videoTmp = File(applicationContext.cacheDir, "naqel_v_$stamp.mp4")
-        val audioTmp = File(applicationContext.cacheDir, "naqel_a_$stamp.m4a")
-        val muxedTmp = File(applicationContext.cacheDir, "naqel_m_$stamp.mp4")
+        val partialDir = File(applicationContext.cacheDir, "naqel_partial").apply { mkdirs() }
+        val videoTmp = File(partialDir, "${id}_v.mp4")
+        val audioTmp = File(partialDir, "${id}_a.m4a")
+        val muxedTmp = File(partialDir, "${id}_m.mp4")
         var createdUri: Uri? = null
         val resolver = applicationContext.contentResolver
 
@@ -176,22 +176,33 @@ class LocalDownloadWorker(
         pctEnd: Int,
         startTime: Long
     ): Long {
-        val req = Request.Builder()
+        val existingBytes = if (dest.exists()) dest.length() else 0L
+        val reqBuilder = Request.Builder()
             .url(url)
             .header("User-Agent", userAgent)
             .header("Accept", "*/*")
             .get()
-            .build()
+        if (existingBytes > 0L) {
+            reqBuilder.header("Range", "bytes=$existingBytes-")
+        }
 
-        client.newCall(req).execute().use { resp ->
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            // 416 means the partial file is already complete
+            if (resp.code == 416 && existingBytes > 0L) {
+                return existingBytes
+            }
             if (!resp.isSuccessful) throw IOException("HTTP_${resp.code}")
             val body = resp.body ?: throw IOException("EMPTY_BODY")
-            val streamTotal = body.contentLength()
-            var copied = 0L
+            val isPartialResume = resp.code == 206 && existingBytes > 0L
+            val resumeOffset = if (isPartialResume) existingBytes else 0L
+            val remainingLen = body.contentLength()
+            val streamTotal = if (remainingLen > 0L) resumeOffset + remainingLen else -1L
+            var copied = resumeOffset
+            var sessionCopied = 0L
             var lastReportMs = 0L
             var lastNotifPct = -1
 
-            FileOutputStream(dest).use { out ->
+            FileOutputStream(dest, isPartialResume).use { out ->
                 body.byteStream().use { input ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
@@ -200,6 +211,7 @@ class LocalDownloadWorker(
                         if (read == -1) break
                         out.write(buffer, 0, read)
                         copied += read
+                        sessionCopied += read
 
                         val now = System.currentTimeMillis()
                         if (now - lastReportMs >= 350L) {
@@ -208,7 +220,7 @@ class LocalDownloadWorker(
                             val pct = (pctStart + ((pctEnd - pctStart) * frac)).toInt().coerceIn(pctStart, pctEnd)
                             val elapsedSec = ((now - startTime).coerceAtLeast(200L)) / 1000.0
                             val totalCopied = baseCopied + copied
-                            val speed = (totalCopied / elapsedSec).toLong()
+                            val speed = (sessionCopied / elapsedSec).toLong()
                             val displayTotal = maxOf(overallExpected, totalCopied)
                             emitProgress(fileName, totalCopied, displayTotal, speed, pct)
                             if (pct != lastNotifPct && pct % 4 == 0) {

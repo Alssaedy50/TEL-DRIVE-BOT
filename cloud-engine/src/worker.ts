@@ -6,6 +6,8 @@ import {
   saveBotRuntimeToken,
   resolveFirestoreDatabase,
   listQueuedJobs,
+  reapStaleRunningJobs,
+  cleanupExpiredPendingTgUploads,
   getJobById,
   saveJob,
 } from './firestore.js';
@@ -163,6 +165,11 @@ async function main(): Promise<void> {
       console.warn('[Worker] Failed to save bot runtime token:', (e as Error).message);
     }
   }
+
+  const reaped = await reapStaleRunningJobs();
+  if (reaped > 0) console.log(`[Worker] Recovered ${reaped} stale running job(s).`);
+  const cleanedPending = await cleanupExpiredPendingTgUploads();
+  if (cleanedPending > 0) console.log(`[Worker] Cleaned ${cleanedPending} expired pending Telegram picker(s).`);
 
   const tgReady = await initTelegramForWorker(WEBHOOK_MODE);
   if (tgReady) {

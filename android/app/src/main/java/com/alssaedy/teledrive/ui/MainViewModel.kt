@@ -80,7 +80,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var autoInspectJob: Job? = null
     private val autoDownloadedPhoneJobs = mutableSetOf<String>()
     private val hiddenLocalJobIds = api.getHiddenJobIds().toMutableSet()
-    private val localJobMeta = mutableMapOf<String, Pair<String, Long>>() // workId -> (fileName, createdAt)
+    private val localJobMeta = api.getLocalJobMeta() // persisted workId -> (fileName, createdAt)
 
     private var cachedCloudJobs: List<TransferJob> = emptyList()
     private var cachedLocalJobs: List<TransferJob> = emptyList()
@@ -548,7 +548,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10L, TimeUnit.SECONDS)
             .setInputData(builder.build())
             .build()
-        localJobMeta[req.id.toString()] = finalName to System.currentTimeMillis()
+        val nowTs = System.currentTimeMillis()
+        localJobMeta[req.id.toString()] = finalName to nowTs
+        api.saveLocalJobMeta(req.id.toString(), finalName, nowTs)
         workManager.enqueue(req)
     }
 
@@ -694,7 +696,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10L, TimeUnit.SECONDS)
             .setInputData(data.build())
             .build()
-        localJobMeta[req.id.toString()] = job.fileName to System.currentTimeMillis()
+        val nowTs = System.currentTimeMillis()
+        localJobMeta[req.id.toString()] = job.fileName to nowTs
+        api.saveLocalJobMeta(req.id.toString(), job.fileName, nowTs)
         workManager.enqueue(req)
         val label = if (target == "telegram") "تليجرام" else "درايف"
         _state.update { it.copy(messageAr = "بدأ الرفع في الخلفية إلى $label — يستمر حتى عند الخروج أو انقطاع الإنترنت.") }

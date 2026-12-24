@@ -2,16 +2,21 @@ package com.alssaedy.teledrive.data
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import com.alssaedy.teledrive.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
+import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -26,6 +31,12 @@ class EngineApiClient(context: Context? = null) {
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val uploadClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
     fun getServerUrl(): String {
@@ -382,6 +393,8 @@ class EngineApiClient(context: Context? = null) {
                 speedBps = o.optLong("speedBps", 0L),
                 queuePosition = o.optInt("queuePosition", 0),
                 driveFolderName = o.optString("driveFolderName").takeIf { it.isNotBlank() && it != "null" },
+                driveFileId = o.optString("driveFileId").takeIf { it.isNotBlank() && it != "null" },
+                driveWebViewLink = o.optString("driveWebViewLink").takeIf { it.isNotBlank() && it != "null" },
                 errorMessageAr = o.optString("errorMessageAr").takeIf { it.isNotBlank() && it != "null" },
                 createdAt = o.optLong("createdAt", 0L),
                 mimeType = o.optString("mimeType", "")
@@ -399,13 +412,106 @@ class EngineApiClient(context: Context? = null) {
         prefs?.edit()?.putStringSet(KEY_HIDDEN_JOBS, current)?.apply()
     }
 
+    fun getLocalJobMeta(): MutableMap<String, Pair<String, Long>> {
+        val raw = prefs?.getString(KEY_LOCAL_JOB_META, null).orEmpty()
+        val out = mutableMapOf<String, Pair<String, Long>>()
+        if (raw.isBlank()) return out
+        runCatching {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val item = obj.optJSONObject(k) ?: continue
+                val name = item.optString("n", "")
+                val ts = item.optLong("t", 0L)
+                if (name.isNotBlank() && ts > 0L) out[k] = name to ts
+            }
+        }
+        return out
+    }
+
+    fun saveLocalJobMeta(workId: String, fileName: String, createdAt: Long) {
+        val current = getLocalJobMeta()
+        current[workId] = fileName to createdAt
+        // Keep the latest 80 entries to avoid unbounded SharedPreferences growth
+        val trimmed = current.entries.sortedByDescending { it.value.second }.take(80)
+        val obj = JSONObject()
+        trimmed.forEach { (k, v) ->
+            obj.put(k, JSONObject().put("n", v.first).put("t", v.second))
+        }
+        prefs?.edit()?.putString(KEY_LOCAL_JOB_META, obj.toString())?.apply()
+    }
+
+    private fun queryUriContentLength(context: Context, uri: Uri): Long {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !c.isNull(idx)) {
+                        val sz = c.getLong(idx)
+                        if (sz > 0L) return sz
+                    }
+                }
+            }
+        }
+        runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                if (afd.length > 0L) return afd.length
+            }
+        }
+        return -1L
+    }
+
+    private fun buildStreamingUriBody(
+        context: Context,
+        uri: Uri,
+        mediaType: MediaType,
+        contentLength: Long,
+        onProgress: ((uploaded: Long, total: Long, speedBps: Long) -> Unit)? = null
+    ): RequestBody = object : RequestBody() {
+        override fun contentType(): MediaType = mediaType
+        override fun contentLength(): Long = contentLength
+        override fun writeTo(sink: BufferedSink) {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IOException("تعذّر قراءة الملف من الهاتف، ربما تم حذفه.")
+            input.use { stream ->
+                val buffer = ByteArray(64 * 1024)
+                var uploaded = 0L
+                val startTime = System.currentTimeMillis()
+                var lastReport = 0L
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read == -1) break
+                    sink.write(buffer, 0, read)
+                    uploaded += read
+                    val now = System.currentTimeMillis()
+                    if (onProgress != null && (now - lastReport >= 350L || (contentLength > 0L && uploaded >= contentLength))) {
+                        lastReport = now
+                        val elapsedSec = ((now - startTime).coerceAtLeast(200L)) / 1000.0
+                        val speed = (uploaded / elapsedSec).toLong()
+                        onProgress(uploaded, maxOf(contentLength, uploaded), speed)
+                    }
+                }
+                sink.flush()
+            }
+        }
+    }
+
     suspend fun uploadLocalUriToDrive(
         context: Context,
         uriStr: String,
         fileName: String,
         mimeType: String,
-        folderId: String? = null
+        folderId: String? = null,
+        onProgress: ((uploaded: Long, total: Long, speedBps: Long) -> Unit)? = null
     ): Pair<String, String> = withContext(Dispatchers.IO) {
+        val uri = Uri.parse(uriStr)
+        val fileSize = queryUriContentLength(context, uri)
+        if (fileSize == 0L) throw ApiException("الملف فارغ.")
+        // Verify readable before starting Drive upload session
+        context.contentResolver.openInputStream(uri)?.close()
+            ?: throw ApiException("تعذّر قراءة الملف من الهاتف، ربما تم حذفه.")
+
         val session = requestJson("GET", "/api/drive/upload-session")
         val accessToken = session.optString("accessToken").trim()
         if (accessToken.isBlank()) throw ApiException("تعذّر الحصول على تصريح رفع درايف.")
@@ -413,36 +519,41 @@ class EngineApiClient(context: Context? = null) {
             ?: session.optString("defaultFolderId").takeIf { it.isNotBlank() && it != "null" }
         val targetFolderName = session.optString("defaultFolderName").ifBlank { "ملفات تليجرام" }
 
-        val bytes = context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { it.readBytes() }
-            ?: throw ApiException("تعذّر قراءة الملف من الهاتف، ربما تم حذفه.")
-        if (bytes.isEmpty()) throw ApiException("الملف فارغ.")
-
         val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
         val meta = JSONObject().put("name", fileName)
         if (!targetFolderId.isNullOrBlank()) {
             meta.put("parents", JSONArray().put(targetFolderId))
         }
 
-        val initReq = Request.Builder()
+        val initBuilder = Request.Builder()
             .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name")
             .header("Authorization", "Bearer $accessToken")
             .header("X-Upload-Content-Type", effectiveMime)
-            .header("X-Upload-Content-Length", bytes.size.toString())
             .post(meta.toString().toRequestBody(jsonMedia))
-            .build()
+        if (fileSize > 0L) {
+            initBuilder.header("X-Upload-Content-Length", fileSize.toString())
+        }
 
-        val uploadUrl = client.newCall(initReq).execute().use { res ->
+        val uploadUrl = client.newCall(initBuilder.build()).execute().use { res ->
             if (!res.isSuccessful) throw ApiException("تعذّر بدء الرفع إلى درايف (${res.code}).")
             res.header("Location") ?: throw ApiException("لم يرسل درايف رابط الرفع.")
         }
 
+        val streamingBody = buildStreamingUriBody(
+            context = context,
+            uri = uri,
+            mediaType = effectiveMime.toMediaType(),
+            contentLength = fileSize,
+            onProgress = onProgress
+        )
+
         val putReq = Request.Builder()
             .url(uploadUrl)
             .header("Content-Type", effectiveMime)
-            .put(bytes.toRequestBody(effectiveMime.toMediaType()))
+            .put(streamingBody)
             .build()
 
-        val fileId = client.newCall(putReq).execute().use { res ->
+        val fileId = uploadClient.newCall(putReq).execute().use { res ->
             val raw = res.body?.string().orEmpty()
             if (!res.isSuccessful) throw ApiException("تعذّر رفع الملف إلى درايف (${res.code}).")
             runCatching { JSONObject(raw).optString("id") }.getOrDefault("")
@@ -455,25 +566,35 @@ class EngineApiClient(context: Context? = null) {
         context: Context,
         uriStr: String,
         fileName: String,
-        mimeType: String
+        mimeType: String,
+        onProgress: ((uploaded: Long, total: Long, speedBps: Long) -> Unit)? = null
     ): String = withContext(Dispatchers.IO) {
-        val bytes = context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { it.readBytes() }
+        val uri = Uri.parse(uriStr)
+        val fileSize = queryUriContentLength(context, uri)
+        if (fileSize == 0L) throw ApiException("الملف فارغ.")
+        context.contentResolver.openInputStream(uri)?.close()
             ?: throw ApiException("تعذّر قراءة الملف من الهاتف، ربما تم حذفه.")
-        if (bytes.isEmpty()) throw ApiException("الملف فارغ.")
         val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
 
-        if (bytes.size <= 4_000_000) {
+        if (fileSize in 1L..4_000_000L) {
             val baseUrl = requireBaseUrl()
             val token = getIdToken(false)
             val encodedName = URLEncoder.encode(fileName, "UTF-8")
+            val streamingBody = buildStreamingUriBody(
+                context = context,
+                uri = uri,
+                mediaType = effectiveMime.toMediaType(),
+                contentLength = fileSize,
+                onProgress = onProgress
+            )
             val req = Request.Builder()
                 .url("$baseUrl/api/telegram/send-file")
                 .header("Authorization", "Bearer $token")
                 .header("X-File-Name", encodedName)
                 .header("X-Mime-Type", effectiveMime)
-                .post(bytes.toRequestBody(effectiveMime.toMediaType()))
+                .post(streamingBody)
                 .build()
-            client.newCall(req).execute().use { res ->
+            uploadClient.newCall(req).execute().use { res ->
                 val raw = res.body?.string().orEmpty()
                 val j = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
                 if (!res.isSuccessful) {
@@ -482,8 +603,15 @@ class EngineApiClient(context: Context? = null) {
             }
             "تم إرسال الملف إلى محادثتك في تليجرام مباشرة."
         } else {
-            val (driveFileId, _) = uploadLocalUriToDrive(context, uriStr, fileName, effectiveMime, null)
-            sendDriveFileToTelegram(DriveFileItem(id = driveFileId, name = fileName, mimeType = effectiveMime, size = bytes.size.toLong()))
+            val (driveFileId, _) = uploadLocalUriToDrive(
+                context = context,
+                uriStr = uriStr,
+                fileName = fileName,
+                mimeType = effectiveMime,
+                folderId = null,
+                onProgress = onProgress
+            )
+            sendDriveFileToTelegram(DriveFileItem(id = driveFileId, name = fileName, mimeType = effectiveMime, size = fileSize.coerceAtLeast(0L)))
             "تم رفع الملف الكبير إلى درايف وإدراجه للإرسال إلى تليجرام."
         }
     }
@@ -492,5 +620,6 @@ class EngineApiClient(context: Context? = null) {
         private const val KEY_CACHED_PROFILE = "cached_profile"
         private const val KEY_SERVER_URL = "cloud_server_url"
         private const val KEY_HIDDEN_JOBS = "hidden_job_ids"
+        private const val KEY_LOCAL_JOB_META = "local_job_meta_v1"
     }
 }

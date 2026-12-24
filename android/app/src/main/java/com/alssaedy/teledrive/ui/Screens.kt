@@ -1,6 +1,8 @@
 package com.alssaedy.teledrive.ui
 
 import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -861,6 +863,20 @@ private fun JobRowCard(
     val pct = job.progressPercent
     val kind = remember(job.fileName, job.mimeType) { com.alssaedy.teledrive.data.detectMediaKind(job.fileName, job.mimeType) }
     val canOpenLocal = job.isLocal && job.status == "completed" && job.localUri.isNotBlank()
+    val cloudOpenUrl = when {
+        job.isLocal || job.status != "completed" -> null
+        job.destination == "drive" -> job.driveWebViewLink?.takeIf { it.isNotBlank() }
+            ?: job.driveFileId?.takeIf { it.isNotBlank() }?.let { "https://drive.google.com/file/d/$it/view" }
+        job.destination == "telegram" -> "https://t.me/UMED_TD_bot"
+        else -> null
+    }
+    val openCloudTarget: () -> Unit = {
+        cloudOpenUrl?.let { url ->
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -868,7 +884,13 @@ private fun JobRowCard(
         border = BorderStroke(1.dp, CardBorder),
         modifier = Modifier
             .fillMaxWidth()
-            .let { if (canOpenLocal) it.clickable { onPlay() } else it }
+            .let {
+                when {
+                    canOpenLocal -> it.clickable { onPlay() }
+                    cloudOpenUrl != null -> it.clickable { openCloudTarget() }
+                    else -> it
+                }
+            }
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(
@@ -965,6 +987,19 @@ private fun JobRowCard(
                                 onClick = { menuOpen = false; onPushToTelegram() }
                             )
                         }
+                        if (cloudOpenUrl != null) {
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Rounded.OpenInNew, null, tint = BrandBlue, modifier = Modifier.size(18.dp)) },
+                                text = {
+                                    Text(
+                                        if (job.destination == "telegram") "فتح في تليجرام" else "فتح في درايف",
+                                        color = TextPrimary,
+                                        fontSize = 12.5.sp
+                                    )
+                                },
+                                onClick = { menuOpen = false; openCloudTarget() }
+                            )
+                        }
                         if (job.status == "running" || job.status == "queued") {
                             if (!job.isLocal) {
                                 DropdownMenuItem(
@@ -1046,10 +1081,12 @@ fun DriveFoldersScreen(
     onSendFileToTelegram: (DriveFileItem) -> Unit,
     onRenameItem: (String, String) -> Unit,
     onMoveItem: (String, String) -> Unit,
+    onListSubfolders: suspend (String) -> List<DriveFolder> = { emptyList() },
     onDeleteItem: (String) -> Unit,
     onLinkDrive: () -> Unit
 ) {
     var newFolderName by remember { mutableStateOf("") }
+    var searchQuery by remember(state.currentDriveFolder?.id) { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var moveTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -1125,40 +1162,115 @@ fun DriveFoldersScreen(
         )
     }
 
-    // Move Dialog
+    // Move Dialog (with nested subfolder browsing)
     moveTarget?.let { (id, name) ->
-        val destinations = state.folders.filter { it.id != id && it.id != state.currentDriveFolder?.id }
+        var moveStack by remember(id) { mutableStateOf<List<DriveFolder>>(emptyList()) }
+        var moveChildren by remember(id) { mutableStateOf<List<DriveFolder>>(state.folders) }
+        var isLoadingMoveDir by remember(id) { mutableStateOf(false) }
+
+        LaunchedEffect(id, moveStack) {
+            val current = moveStack.lastOrNull()
+            if (current == null) {
+                moveChildren = state.folders
+                isLoadingMoveDir = false
+            } else {
+                isLoadingMoveDir = true
+                moveChildren = onListSubfolders(current.id)
+                isLoadingMoveDir = false
+            }
+        }
+
+        val currentDest = moveStack.lastOrNull()
+        val destinations = moveChildren.filter { it.id != id }
+        val pathLabel = if (moveStack.isEmpty()) "درايف" else moveStack.joinToString(" / ") { it.name }
+
         AlertDialog(
             onDismissRequest = { moveTarget = null },
             containerColor = CardDark,
-            title = { Text("نقل «$name» إلى مجلد", style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = {
+                Column {
+                    Text("نقل «$name» إلى مجلد", style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(2.dp))
+                    Text(pathLabel, fontSize = 11.sp, color = BrandBlue, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            },
             text = {
-                if (destinations.isEmpty()) {
-                    Text("لا توجد مجلدات أخرى متاحة للنقل إليها.", style = MaterialTheme.typography.bodySmall, color = TextMuted)
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 280.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(destinations, key = { it.id }) { folder ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = CardElevated,
-                                border = BorderStroke(1.dp, CardBorder),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        onMoveItem(id, folder.id)
-                                        moveTarget = null
-                                    }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (moveStack.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = { moveStack = moveStack.dropLast(1) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, null, tint = BrandBlue, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("رجوع", fontSize = 12.sp, color = BrandBlue)
+                            }
+                            if (currentDest != null && currentDest.id != state.currentDriveFolder?.id) {
+                                Button(
+                                    onClick = {
+                                        onMoveItem(id, currentDest.id)
+                                        moveTarget = null
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.White),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(32.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Folder, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(folder.name, color = TextPrimary, fontSize = 13.sp)
+                                    Text("نقل هنا", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+
+                    if (isLoadingMoveDir) {
+                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = BrandBlue, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                        }
+                    } else if (destinations.isEmpty()) {
+                        Text(
+                            if (moveStack.isEmpty()) "لا توجد مجلدات أخرى متاحة للنقل إليها." else "لا توجد مجلدات فرعية هنا. اضغط «نقل هنا» للحفظ داخل هذا المجلد.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 260.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(destinations, key = { it.id }) { folder ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = CardElevated,
+                                    border = BorderStroke(1.dp, CardBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { moveStack = moveStack + folder }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(folder.name, color = TextPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        if (folder.id != state.currentDriveFolder?.id) {
+                                            TextButton(
+                                                onClick = {
+                                                    onMoveItem(id, folder.id)
+                                                    moveTarget = null
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) {
+                                                Text("نقل", fontSize = 11.5.sp, color = BrandTeal, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1362,6 +1474,40 @@ fun DriveFoldersScreen(
             }
         }
 
+        // Quick in-folder search bar
+        item {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = {
+                    Text(
+                        if (openFolder != null) "بحث داخل المجلد..." else "بحث في المجلدات...",
+                        fontSize = 12.sp,
+                        color = TextMuted
+                    )
+                },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp)) },
+                trailingIcon = {
+                    if (searchQuery.isNotBlank()) {
+                        IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = AccentPillBorder,
+                    unfocusedBorderColor = CardBorder,
+                    focusedContainerColor = CardDark,
+                    unfocusedContainerColor = CardDark,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         // Sort segmented pill bar
         item {
             Surface(
@@ -1478,7 +1624,21 @@ fun DriveFoldersScreen(
                     }
                 }
             } else {
-                items(state.driveFiles, key = { it.id }) { file ->
+                val q = searchQuery.trim()
+                val visibleFiles = if (q.isBlank()) state.driveFiles else state.driveFiles.filter { it.name.contains(q, ignoreCase = true) }
+                if (visibleFiles.isEmpty()) {
+                    item {
+                        RefinedCard {
+                            Text(
+                                "لا توجد نتائج مطابقة لـ «$q».",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+                items(visibleFiles, key = { it.id }) { file ->
                     if (file.isFolder) {
                         DriveFolderManageRow(
                             name = file.name,
@@ -1510,7 +1670,9 @@ fun DriveFoldersScreen(
                 }
             }
         } else {
-            items(state.folders, key = { it.id }) { folder ->
+            val q = searchQuery.trim()
+            val visibleFolders = if (q.isBlank()) state.folders else state.folders.filter { it.name.contains(q, ignoreCase = true) }
+            items(visibleFolders, key = { it.id }) { folder ->
                 DriveFolderManageRow(
                     name = folder.name,
                     isDefault = state.profile.settings.defaultFolderId == folder.id,
