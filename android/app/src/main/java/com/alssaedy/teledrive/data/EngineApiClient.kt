@@ -364,27 +364,12 @@ class EngineApiClient(context: Context? = null) {
         requestJson("POST", "/api/jobs/start", body)
     }
 
-    suspend fun wakeCloudWorker(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        try {
-            val req = authedRequest("/api/worker/wake")
-                .post("{}".toRequestBody(jsonMedia))
-                .build()
-            client.newCall(req).execute().use { res ->
-                val text = res.body?.string().orEmpty()
-                val obj = runCatching { JSONObject(text) }.getOrNull()
-                if (res.isSuccessful) {
-                    val msg = obj?.optString("messageAr").orEmpty()
-                        .ifBlank { "تم تشغيل العامل السحابي بنجاح، سيبدأ النقل خلال لحظات." }
-                    Pair(true, msg)
-                } else {
-                    val err = obj?.optString("errorAr").orEmpty()
-                        .ifBlank { "تعذّر تنشيط العامل السحابي حالياً." }
-                    Pair(false, err)
-                }
-            }
-        } catch (e: Exception) {
-            Pair(false, "تعذّر الاتصال بالسحابة لتنشيط النقل.")
-        }
+    suspend fun wakeCloudWorker(): Pair<Boolean, String> = try {
+        val obj = requestJson("POST", "/api/worker/wake", JSONObject())
+        val msg = obj.optString("messageAr").ifBlank { "تم تشغيل العامل السحابي بنجاح، سيبدأ النقل خلال لحظات." }
+        Pair(true, msg)
+    } catch (e: Exception) {
+        Pair(false, e.message?.ifBlank { null } ?: "تعذّر الاتصال بالسحابة لتنشيط النقل.")
     }
 
     suspend fun jobAction(jobId: String, action: String) {

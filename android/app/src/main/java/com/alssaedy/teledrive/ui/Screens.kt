@@ -1207,48 +1207,52 @@ fun JobsScreen(
         val runningCloudCount = jobs.count { it.status == "running" && !it.id.startsWith("local_") }
         if (queuedCloudCount > 0 && runningCloudCount == 0 && !selectionMode) {
             item(key = "cloud_wake_bar") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(PrimaryBlue.copy(alpha = 0.12f))
-                        .border(1.dp, PrimaryBlue.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = BrandBlue.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            Icons.Rounded.CloudSync,
-                            contentDescription = null,
-                            tint = PrimaryBlue,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.CloudSync,
+                                contentDescription = null,
+                                tint = BrandBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "$queuedCloudCount عملية بانتظار بدء السحابة",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            "$queuedCloudCount عملية بانتظار بدء السحابة",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        color = PrimaryBlue,
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.clickable { onWakeCloudWorker() }
-                    ) {
-                        Text(
-                            "تشغيل السحابة الآن",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.Black,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
+                        Surface(
+                            color = BrandBlue,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.clickable { onWakeCloudWorker() }
+                        ) {
+                            Text(
+                                "تشغيل السحابة الآن",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.Black,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                 }
             }

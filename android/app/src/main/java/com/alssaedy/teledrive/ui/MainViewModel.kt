@@ -680,9 +680,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun wakeCloudWorker() {
         viewModelScope.launch {
             _state.update { it.copy(messageAr = "جاري تنشيط العامل السحابي...") }
-            val (ok, msg) = api.wakeCloudWorker()
+            val (_, msg) = api.wakeCloudWorker()
             _state.update { it.copy(messageAr = msg) }
-            if (ok) refreshJobs()
         }
     }
 
