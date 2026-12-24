@@ -677,6 +677,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
     }
 
+    fun performBatchJobAction(jobIds: Set<String>, action: String) = viewModelScope.launch {
+        if (jobIds.isEmpty()) return@launch
+        jobIds.forEach { id -> performJobAction(id, action) }
+        val label = when (action) {
+            "pause" -> "إيقاف مؤقت"
+            "resume" -> "استئناف"
+            "cancel" -> "إلغاء"
+            else -> "تحديث"
+        }
+        _state.update { it.copy(messageAr = "تم تنفيذ ($label) على ${jobIds.size} عمليات.") }
+    }
+
+    fun deleteJobs(jobIds: Set<String>) = viewModelScope.launch {
+        if (jobIds.isEmpty()) return@launch
+        jobIds.forEach { id -> deleteJob(id) }
+        _state.update { it.copy(messageAr = "تم حذف ${jobIds.size} عمليات.") }
+    }
+
     fun deleteJob(jobId: String) = viewModelScope.launch {
         hiddenLocalJobIds.add(jobId)
         api.addHiddenJobId(jobId)

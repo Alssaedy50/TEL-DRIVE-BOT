@@ -147,6 +147,8 @@ class MainActivity : ComponentActivity() {
                                         jobs = state.jobs,
                                         onAction = viewModel::performJobAction,
                                         onDelete = viewModel::deleteJob,
+                                        onBatchAction = viewModel::performBatchJobAction,
+                                        onBatchDelete = viewModel::deleteJobs,
                                         onPushToDrive = { viewModel.pushLocalJobToDrive(it) },
                                         onPushToTelegram = viewModel::pushLocalJobToTelegram
                                     )

@@ -1168,7 +1168,7 @@ export default {
         const edgeBotReady = Boolean(await getBotToken(env).catch(() => ''));
         return jsonResp({
           ok: true,
-          ver: '1.2.20',
+          ver: '1.2.21',
           edgeBotReady,
           mode: 'github-actions-bridge',
           botUsername: (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim(),
@@ -2090,7 +2090,7 @@ export default {
           );
 
           const now = Date.now();
-          let queuedCount = 0;
+          const toWrite = [];
           let skippedCount = 0;
           for (let idx = 0; idx < rawItems.length; idx++) {
             const it = rawItems[idx] || {};
@@ -2106,7 +2106,8 @@ export default {
             const ext = isAudio ? '.m4a' : '.mp4';
             const fileName = rawTitle.endsWith(ext) ? rawTitle : `${rawTitle}${ext}`;
             const jobId = `job_${now + idx}_${randomHex(4)}`;
-            const job = {
+            const estBytes = Number(it.estimatedBytes || 0);
+            toWrite.push({
               id: jobId,
               uid: user.uid,
               source: 'media_url',
@@ -2115,7 +2116,7 @@ export default {
               status: 'queued',
               fileName,
               mimeType: isAudio ? 'audio/mp4' : 'video/mp4',
-              totalBytes: 0,
+              totalBytes: estBytes > 0 ? estBytes : 0,
               bytesTransferred: 0,
               speedBps: 0,
               queuePosition: idx + 1,
@@ -2128,10 +2129,13 @@ export default {
               errorMessageAr: null,
               createdAt: now + idx,
               updatedAt: now + idx,
-            };
-            await fsSet(env, `jobs/${jobId}`, job, false);
-            queuedCount++;
+            });
           }
+          for (let i = 0; i < toWrite.length; i += 6) {
+            const chunk = toWrite.slice(i, i + 6);
+            await Promise.all(chunk.map((job) => fsSet(env, `jobs/${job.id}`, job, false)));
+          }
+          const queuedCount = toWrite.length;
           if (queuedCount > 0) {
             ctx.waitUntil(dispatchCloudWorker(env, { max_minutes: '40' }));
           }

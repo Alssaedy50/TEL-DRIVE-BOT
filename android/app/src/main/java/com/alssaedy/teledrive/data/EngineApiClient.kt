@@ -331,7 +331,8 @@ class EngineApiClient(context: Context? = null) {
     ): Pair<Int, Int> {
         val arr = JSONArray()
         items.forEach { item ->
-            arr.put(JSONObject().put("url", item.url).put("title", item.title))
+            val est = estimateMediaBytes(item.durationSec, quality)
+            arr.put(JSONObject().put("url", item.url).put("title", item.title).put("estimatedBytes", est))
         }
         val body = JSONObject()
             .put("items", arr)

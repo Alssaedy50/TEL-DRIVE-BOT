@@ -152,12 +152,12 @@ class YoutubeDirectExtractor {
 
             val totalDur = items.sumOf { it.durationSec }
             val formats = listOf(
-                MediaFormatOption("best", "أفضل جودة متاحة", "best", "mp4", 0L, false),
-                MediaFormatOption("1080", "فيديو 1080p", "1080", "mp4", 0L, false),
-                MediaFormatOption("720", "فيديو 720p", "720", "mp4", 0L, false),
-                MediaFormatOption("480", "فيديو 480p", "480", "mp4", 0L, false),
-                MediaFormatOption("360", "فيديو 360p", "360", "mp4", 0L, false),
-                MediaFormatOption("audio", "صوت فقط", "audio", "m4a", 0L, true)
+                MediaFormatOption("best", "أفضل جودة", "best", "mp4", estimateMediaBytes(totalDur, "best"), false),
+                MediaFormatOption("1080", "1080p", "1080", "mp4", estimateMediaBytes(totalDur, "1080"), false),
+                MediaFormatOption("720", "720p", "720", "mp4", estimateMediaBytes(totalDur, "720"), false),
+                MediaFormatOption("480", "480p", "480", "mp4", estimateMediaBytes(totalDur, "480"), false),
+                MediaFormatOption("360", "360p", "360", "mp4", estimateMediaBytes(totalDur, "360"), false),
+                MediaFormatOption("audio", "صوت فقط", "audio", "m4a", estimateMediaBytes(totalDur, "audio"), true)
             )
             MediaInspectResult(
                 title = title,

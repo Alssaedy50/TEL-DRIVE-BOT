@@ -12,7 +12,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -639,52 +641,62 @@ fun HomeScreen(
                             }
                         }
                         Spacer(Modifier.height(6.dp))
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 210.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = CardElevated,
+                            border = BorderStroke(1.dp, CardBorder),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            items(inspected.playlistItems.size, key = { inspected.playlistItems[it].url }) { idx ->
-                                val item = inspected.playlistItems[idx]
-                                val checked = item.url in state.selectedPlaylistUrls
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (checked) AccentPillBg.copy(alpha = 0.55f) else CardElevated,
-                                    border = BorderStroke(0.8.dp, if (checked) AccentPillBorder else CardBorder),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onTogglePlaylistItem(item.url) }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Checkbox(
-                                            checked = checked,
-                                            onCheckedChange = { onTogglePlaylistItem(item.url) },
-                                            modifier = Modifier.size(20.dp),
-                                            colors = CheckboxDefaults.colors(
-                                                checkedColor = BrandBlue,
-                                                uncheckedColor = TextMuted
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 210.dp)
+                            ) {
+                                items(inspected.playlistItems.size, key = { inspected.playlistItems[it].url }) { idx ->
+                                    val item = inspected.playlistItems[idx]
+                                    val checked = item.url in state.selectedPlaylistUrls
+                                    val estSize = com.alssaedy.teledrive.data.estimateMediaBytes(item.durationSec, state.selectedQuality)
+                                    Column {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(if (checked) AccentPillBg.copy(alpha = 0.28f) else Color.Transparent)
+                                                .clickable { onTogglePlaylistItem(item.url) }
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Checkbox(
+                                                checked = checked,
+                                                onCheckedChange = { onTogglePlaylistItem(item.url) },
+                                                modifier = Modifier.size(18.dp),
+                                                colors = CheckboxDefaults.colors(
+                                                    checkedColor = BrandBlue,
+                                                    uncheckedColor = TextMuted
+                                                )
                                             )
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            "${idx + 1}. ${item.title}",
-                                            fontSize = 11.5.sp,
-                                            color = TextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (item.durationSec > 0) {
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                ArabicText.formatDuration(item.durationSec),
-                                                fontSize = 10.sp,
-                                                color = TextMuted
-                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    "${idx + 1}. ${item.title}",
+                                                    fontSize = 11.5.sp,
+                                                    color = if (checked) TextPrimary else TextSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                if (item.durationSec > 0 || estSize > 0L) {
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        if (item.durationSec > 0) {
+                                                            Text(ArabicText.formatDuration(item.durationSec), fontSize = 10.sp, color = TextMuted)
+                                                        }
+                                                        if (estSize > 0L) {
+                                                            Text("• ~${ArabicText.formatBytes(estSize)}", fontSize = 10.sp, color = BrandTeal)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (idx < inspected.playlistItems.lastIndex) {
+                                            HorizontalDivider(color = CardBorder.copy(alpha = 0.55f), thickness = 0.6.dp)
                                         }
                                     }
                                 }
@@ -723,13 +735,32 @@ fun HomeScreen(
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(bottom = 8.dp)
                         )
+                        val selectedDur = if (inspected.isPlaylist) {
+                            inspected.playlistItems.filter { it.url in state.selectedPlaylistUrls }.sumOf { it.durationSec }
+                        } else inspected.durationSec
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            inspected.formats.forEach { fmt ->
-                                FormatOptionRow(
-                                    option = fmt,
-                                    selected = state.selectedQuality == fmt.quality,
-                                    onClick = { onQualityChange(fmt.quality) }
-                                )
+                            inspected.formats.chunked(2).forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    pair.forEach { fmt ->
+                                        val dynBytes = if (inspected.isPlaylist) {
+                                            com.alssaedy.teledrive.data.estimateMediaBytes(selectedDur, fmt.quality)
+                                        } else {
+                                            fmt.estimatedBytes
+                                        }
+                                        val displayOpt = if (dynBytes != fmt.estimatedBytes) fmt.copy(estimatedBytes = dynBytes) else fmt
+                                        FormatOptionTile(
+                                            option = displayOpt,
+                                            isEstimate = inspected.isPlaylist,
+                                            selected = state.selectedQuality == fmt.quality,
+                                            onClick = { onQualityChange(fmt.quality) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -901,17 +932,92 @@ private fun FormatOptionRow(
 }
 
 @Composable
+private fun FormatOptionTile(
+    option: MediaFormatOption,
+    isEstimate: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) AccentPillBg else CardElevated,
+        border = BorderStroke(1.dp, if (selected) BrandBlue else CardBorder),
+        modifier = modifier.clickable(onClick = onClick)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = if (option.isAudioOnly) Icons.Rounded.AudioFile else Icons.Rounded.VideoFile,
+                        contentDescription = null,
+                        tint = if (selected) BrandBlue else TextMuted,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        option.labelAr.replace("فيديو ", "").replace(" (MP4)", "").replace(" (M4A)", ""),
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) BrandBlue else TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Surface(shape = RoundedCornerShape(4.dp), color = CardDark) {
+                    Text(
+                        option.ext.uppercase(),
+                        fontSize = 9.sp,
+                        color = TextMuted,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+            if (option.estimatedBytes > 0L) {
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    (if (isEstimate) "~" else "") + ArabicText.formatBytes(option.estimatedBytes),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (selected) BrandTeal else TextSecondary
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 fun JobsScreen(
     jobs: List<TransferJob>,
     onAction: (String, String) -> Unit,
     onDelete: (String) -> Unit,
+    onBatchAction: (Set<String>, String) -> Unit = { ids, act -> ids.forEach { onAction(it, act) } },
+    onBatchDelete: (Set<String>) -> Unit = { ids -> ids.forEach { onDelete(it) } },
     onPushToDrive: (TransferJob) -> Unit = {},
     onPushToTelegram: (TransferJob) -> Unit = {}
 ) {
     var playingJob by remember { mutableStateOf<TransferJob?>(null) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    BackHandler(enabled = playingJob != null) {
-        playingJob = null
+    LaunchedEffect(jobs) {
+        val valid = jobs.map { it.id }.toSet()
+        selectedIds = selectedIds.intersect(valid)
+        if (selectedIds.isEmpty() && selectionMode && jobs.isEmpty()) selectionMode = false
+    }
+
+    BackHandler(enabled = playingJob != null || selectionMode) {
+        if (playingJob != null) {
+            playingJob = null
+        } else {
+            selectionMode = false
+            selectedIds = emptySet()
+        }
     }
 
     playingJob?.let { job ->
@@ -952,15 +1058,160 @@ fun JobsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(SurfaceDark)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
-            Text("العمليات (${jobs.size})", style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (selectionMode) "محدد: ${selectedIds.size} من ${jobs.size}" else "العمليات (${jobs.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (selectionMode) BrandBlue else TextPrimary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (selectionMode) {
+                        TextButton(
+                            onClick = {
+                                selectedIds = if (selectedIds.size == jobs.size) emptySet() else jobs.map { it.id }.toSet()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text(
+                                if (selectedIds.size == jobs.size) "إلغاء الكل" else "تحديد الكل",
+                                fontSize = 11.5.sp,
+                                color = BrandTeal
+                            )
+                        }
+                        TextButton(
+                            onClick = { selectionMode = false; selectedIds = emptySet() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text("إنهاء", fontSize = 11.5.sp, color = TextMuted)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { selectionMode = true },
+                            shape = RoundedCornerShape(9.dp),
+                            border = BorderStroke(1.dp, CardBorder),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.Checklist, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("تحديد متعدد", fontSize = 11.5.sp, color = TextPrimary)
+                        }
+                    }
+                }
+            }
         }
+
+        if (selectionMode && selectedIds.isNotEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = CardElevated,
+                    border = BorderStroke(1.dp, AccentPillBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val selJobs = jobs.filter { it.id in selectedIds }
+                        val hasActiveCloud = selJobs.any { !it.isLocal && (it.status == "running" || it.status == "queued") }
+                        val hasActiveAny = selJobs.any { it.status == "running" || it.status == "queued" }
+                        val hasResumable = selJobs.any { !it.isLocal && (it.status == "paused" || it.status == "failed") }
+
+                        if (hasActiveCloud) {
+                            FilledTonalButton(
+                                onClick = {
+                                    val targets = selJobs.filter { !it.isLocal && (it.status == "running" || it.status == "queued") }.map { it.id }.toSet()
+                                    onBatchAction(targets, "pause")
+                                    selectionMode = false; selectedIds = emptySet()
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = StatusAmber.copy(alpha = 0.16f), contentColor = StatusAmber),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Icon(Icons.Rounded.Pause, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("إيقاف مؤقت", fontSize = 11.5.sp)
+                            }
+                        }
+                        if (hasResumable) {
+                            FilledTonalButton(
+                                onClick = {
+                                    val targets = selJobs.filter { !it.isLocal && (it.status == "paused" || it.status == "failed") }.map { it.id }.toSet()
+                                    onBatchAction(targets, "resume")
+                                    selectionMode = false; selectedIds = emptySet()
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = BrandTeal.copy(alpha = 0.16f), contentColor = BrandTeal),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("استئناف", fontSize = 11.5.sp)
+                            }
+                        }
+                        if (hasActiveAny) {
+                            FilledTonalButton(
+                                onClick = {
+                                    val targets = selJobs.filter { it.status == "running" || it.status == "queued" }.map { it.id }.toSet()
+                                    onBatchAction(targets, "cancel")
+                                    selectionMode = false; selectedIds = emptySet()
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = StatusRed.copy(alpha = 0.14f), contentColor = StatusRed),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("إلغاء", fontSize = 11.5.sp)
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                onBatchDelete(selectedIds)
+                                selectionMode = false; selectedIds = emptySet()
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(containerColor = StatusRed.copy(alpha = 0.2f), contentColor = StatusRed),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("حذف (${selectedIds.size})", fontSize = 11.5.sp)
+                        }
+                    }
+                }
+            }
+        }
+
         items(jobs, key = { it.id }) { job ->
+            val isSelected = job.id in selectedIds
             JobRowCard(
                 job = job,
+                selectionMode = selectionMode,
+                selected = isSelected,
+                onToggleSelect = {
+                    if (!selectionMode) selectionMode = true
+                    selectedIds = if (isSelected) selectedIds - job.id else selectedIds + job.id
+                },
                 onAction = onAction,
                 onDelete = onDelete,
                 onPlay = { playingJob = job },
@@ -971,9 +1222,13 @@ fun JobsScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun JobRowCard(
     job: TransferJob,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
     onAction: (String, String) -> Unit,
     onDelete: (String) -> Unit,
     onPlay: () -> Unit = {},
@@ -1008,32 +1263,46 @@ private fun JobRowCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = CardDark,
-        border = BorderStroke(1.dp, CardBorder),
+        shape = RoundedCornerShape(11.dp),
+        color = if (selected) AccentPillBg.copy(alpha = 0.5f) else CardDark,
+        border = BorderStroke(if (selected) 1.2.dp else 0.8.dp, if (selected) BrandBlue else CardBorder),
         modifier = Modifier
             .fillMaxWidth()
-            .let {
-                when {
-                    canOpenLocal -> it.clickable { onPlay() }
-                    cloudOpenUrl != null -> it.clickable { openCloudTarget() }
-                    else -> it
-                }
-            }
+            .combinedClickable(
+                onClick = {
+                    if (selectionMode) {
+                        onToggleSelect()
+                    } else if (canOpenLocal) {
+                        onPlay()
+                    } else if (cloudOpenUrl != null) {
+                        openCloudTarget()
+                    }
+                },
+                onLongClick = { onToggleSelect() }
+            )
     ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (selectionMode) {
+                    Checkbox(
+                        checked = selected,
+                        onCheckedChange = { onToggleSelect() },
+                        modifier = Modifier.size(22.dp),
+                        colors = CheckboxDefaults.colors(checkedColor = BrandBlue, uncheckedColor = TextMuted)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(9.dp))
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(mediaKindColor(kind).copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(mediaKindIcon(kind), contentDescription = null, tint = mediaKindColor(kind), modifier = Modifier.size(18.dp))
+                    Icon(mediaKindIcon(kind), contentDescription = null, tint = mediaKindColor(kind), modifier = Modifier.size(17.dp))
                 }
                 Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {

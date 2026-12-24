@@ -132,3 +132,16 @@ fun detectMediaKind(fileName: String, mimeType: String = "", isFolder: Boolean =
         else -> MediaKind.OTHER
     }
 }
+
+fun estimateMediaBytes(durationSec: Int, quality: String): Long {
+    if (durationSec <= 0) return 0L
+    val bytesPerSec = when (quality.lowercase()) {
+        "1080", "best" -> 340_000L
+        "720" -> 175_000L
+        "480" -> 95_000L
+        "360" -> 55_000L
+        "audio" -> 16_000L
+        else -> 150_000L
+    }
+    return durationSec.toLong() * bytesPerSec
+}
