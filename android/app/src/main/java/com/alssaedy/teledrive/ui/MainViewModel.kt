@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
 import androidx.work.Data
 import androidx.work.NetworkType
 import java.util.concurrent.TimeUnit
@@ -78,7 +79,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val auth: FirebaseAuth? = if (isFirebaseReady) runCatching { FirebaseAuth.getInstance() }.getOrNull() else null
     private var jobsPollingJob: Job? = null
     private var autoInspectJob: Job? = null
-    private val autoDownloadedPhoneJobs = mutableSetOf<String>()
+    private val autoDownloadedPhoneJobs = api.getAutoDownloadedJobIds()
     private val hiddenLocalJobIds = api.getHiddenJobIds().toMutableSet()
     private val localJobMeta = api.getLocalJobMeta() // persisted workId -> (fileName, createdAt)
 
@@ -411,6 +412,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startTransfer() = viewModelScope.launch {
         val s = _state.value
+        if (s.isBusy) return@launch
         val url = s.inputUrl.trim()
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             _state.update { it.copy(messageAr = "أدخل رابطاً صحيحاً أولاً.") }
@@ -551,7 +553,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val nowTs = System.currentTimeMillis()
         localJobMeta[req.id.toString()] = finalName to nowTs
         api.saveLocalJobMeta(req.id.toString(), finalName, nowTs)
-        workManager.enqueue(req)
+        val uniqueName = "naqel_dl_${(url + "|" + finalName).hashCode()}"
+        workManager.enqueueUniqueWork(uniqueName, ExistingWorkPolicy.KEEP, req)
     }
 
     fun performJobAction(jobId: String, action: String) = viewModelScope.launch {
@@ -699,7 +702,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val nowTs = System.currentTimeMillis()
         localJobMeta[req.id.toString()] = job.fileName to nowTs
         api.saveLocalJobMeta(req.id.toString(), job.fileName, nowTs)
-        workManager.enqueue(req)
+        val uniqueName = "naqel_up_${job.id}_$target"
+        workManager.enqueueUniqueWork(uniqueName, ExistingWorkPolicy.KEEP, req)
         val label = if (target == "telegram") "تليجرام" else "درايف"
         _state.update { it.copy(messageAr = "بدأ الرفع في الخلفية إلى $label — يستمر حتى عند الخروج أو انقطاع الإنترنت.") }
     }
@@ -954,7 +958,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 publishMergedJobs()
                 val base = api.getServerUrl()
                 for (job in list) {
-                    if (job.destination == "phone" && job.status == "completed" && autoDownloadedPhoneJobs.add(job.id)) {
+                    if (!hiddenLocalJobIds.contains(job.id) && job.destination == "phone" && job.status == "completed" && autoDownloadedPhoneJobs.add(job.id)) {
+                        api.markAutoDownloadedJobId(job.id)
                         val token = runCatching { api.getIdToken(false) }.getOrNull()
                         if (!token.isNullOrBlank()) {
                             val dlUrl = "$base/api/jobs/${job.id}/download"

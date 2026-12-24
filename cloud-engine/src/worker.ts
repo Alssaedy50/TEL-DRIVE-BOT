@@ -8,6 +8,7 @@ import {
   listQueuedJobs,
   reapStaleRunningJobs,
   cleanupExpiredPendingTgUploads,
+  claimJobForExecution,
   getJobById,
   saveJob,
 } from './firestore.js';
@@ -223,8 +224,14 @@ async function main(): Promise<void> {
     }
 
     const batch = jobs.slice(0, MAX_CONCURRENT_JOBS);
-    await Promise.all(batch.map((job) => runJobWithCancelWatcher(job)));
-    totalProcessed += batch.length;
+    const claimed: TransferJob[] = [];
+    for (const candidate of batch) {
+      const lock = await claimJobForExecution(candidate.id).catch(() => null);
+      if (lock) claimed.push(lock);
+    }
+    if (claimed.length === 0) break;
+    await Promise.all(claimed.map((job) => runJobWithCancelWatcher(job)));
+    totalProcessed += claimed.length;
   }
 
   console.log(

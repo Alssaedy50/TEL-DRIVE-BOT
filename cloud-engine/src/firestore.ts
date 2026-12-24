@@ -240,11 +240,37 @@ export async function consumeTelegramLinkToken(token: string): Promise<string | 
   return data.uid;
 }
 
-export async function saveJob(job: TransferJob): Promise<void> {
-  await getDb()
-    .collection('jobs')
-    .doc(job.id)
-    .set({ ...job, updatedAt: Date.now() }, { merge: true });
+export async function saveJob(job: TransferJob, allowCreate: boolean = false): Promise<boolean> {
+  const ref = getDb().collection('jobs').doc(job.id);
+  if (allowCreate) {
+    await ref.set({ ...job, updatedAt: Date.now() }, { merge: true });
+    return true;
+  }
+  const snap = await ref.get();
+  if (!snap.exists || (snap.data() as any)?.deleted === true) {
+    return false;
+  }
+  await ref.set({ ...job, updatedAt: Date.now() }, { merge: true });
+  return true;
+}
+
+export async function claimJobForExecution(jobId: string): Promise<TransferJob | null> {
+  const db = getDb();
+  const ref = db.collection('jobs').doc(jobId);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return null;
+    const data = snap.data() as TransferJob & { deleted?: boolean };
+    if (data.deleted || data.status !== 'queued') return null;
+    const updated: TransferJob = {
+      ...data,
+      status: 'running',
+      errorMessageAr: null,
+      updatedAt: Date.now(),
+    };
+    tx.set(ref, updated, { merge: true });
+    return updated;
+  });
 }
 
 export async function getJobById(jobId: string): Promise<TransferJob | null> {

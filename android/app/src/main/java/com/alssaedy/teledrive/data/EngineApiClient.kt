@@ -395,6 +395,7 @@ class EngineApiClient(context: Context? = null) {
                 driveFolderName = o.optString("driveFolderName").takeIf { it.isNotBlank() && it != "null" },
                 driveFileId = o.optString("driveFileId").takeIf { it.isNotBlank() && it != "null" },
                 driveWebViewLink = o.optString("driveWebViewLink").takeIf { it.isNotBlank() && it != "null" },
+                quality = o.optString("quality").takeIf { it.isNotBlank() && it != "null" },
                 errorMessageAr = o.optString("errorMessageAr").takeIf { it.isNotBlank() && it != "null" },
                 createdAt = o.optLong("createdAt", 0L),
                 mimeType = o.optString("mimeType", "")
@@ -402,14 +403,56 @@ class EngineApiClient(context: Context? = null) {
         }
     }
 
-    fun getHiddenJobIds(): Set<String> {
-        return prefs?.getStringSet(KEY_HIDDEN_JOBS, emptySet())?.toSet() ?: emptySet()
+    fun getHiddenJobIds(): MutableSet<String> {
+        val out = mutableSetOf<String>()
+        // Backward compatibility with legacy StringSet
+        prefs?.getStringSet(KEY_HIDDEN_JOBS, emptySet())?.let { out.addAll(it) }
+        val raw = prefs?.getString(KEY_HIDDEN_JOBS_JSON, null).orEmpty()
+        if (raw.isNotBlank()) {
+            runCatching {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i)
+                    if (v.isNotBlank()) out.add(v)
+                }
+            }
+        }
+        return out
     }
 
     fun addHiddenJobId(jobId: String) {
-        val current = getHiddenJobIds().toMutableSet()
+        if (jobId.isBlank()) return
+        val current = getHiddenJobIds()
         current.add(jobId)
-        prefs?.edit()?.putStringSet(KEY_HIDDEN_JOBS, current)?.apply()
+        val trimmed = current.toList().takeLast(300)
+        val arr = JSONArray()
+        trimmed.forEach { arr.put(it) }
+        prefs?.edit()?.putString(KEY_HIDDEN_JOBS_JSON, arr.toString())?.commit()
+    }
+
+    fun getAutoDownloadedJobIds(): MutableSet<String> {
+        val out = mutableSetOf<String>()
+        val raw = prefs?.getString(KEY_AUTO_DOWNLOADED_JOBS, null).orEmpty()
+        if (raw.isNotBlank()) {
+            runCatching {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i)
+                    if (v.isNotBlank()) out.add(v)
+                }
+            }
+        }
+        return out
+    }
+
+    fun markAutoDownloadedJobId(jobId: String) {
+        if (jobId.isBlank()) return
+        val current = getAutoDownloadedJobIds()
+        current.add(jobId)
+        val trimmed = current.toList().takeLast(200)
+        val arr = JSONArray()
+        trimmed.forEach { arr.put(it) }
+        prefs?.edit()?.putString(KEY_AUTO_DOWNLOADED_JOBS, arr.toString())?.commit()
     }
 
     fun getLocalJobMeta(): MutableMap<String, Pair<String, Long>> {
@@ -620,6 +663,8 @@ class EngineApiClient(context: Context? = null) {
         private const val KEY_CACHED_PROFILE = "cached_profile"
         private const val KEY_SERVER_URL = "cloud_server_url"
         private const val KEY_HIDDEN_JOBS = "hidden_job_ids"
+        private const val KEY_HIDDEN_JOBS_JSON = "hidden_job_ids_json_v2"
+        private const val KEY_AUTO_DOWNLOADED_JOBS = "auto_downloaded_job_ids_v1"
         private const val KEY_LOCAL_JOB_META = "local_job_meta_v1"
     }
 }

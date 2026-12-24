@@ -12,10 +12,18 @@ function detectPlatformAr(url: string): string {
   const u = url.toLowerCase();
   if (u.includes('youtube.com') || u.includes('youtu.be')) return 'يوتيوب';
   if (u.includes('tiktok.com')) return 'تيك توك';
-  if (u.includes('instagram.com')) return 'إنستغرام';
+  if (u.includes('instagram.com') || u.includes('instagr.am')) return 'إنستغرام';
   if (u.includes('twitter.com') || u.includes('x.com')) return 'إكس';
-  if (u.includes('facebook.com') || u.includes('fb.watch')) return 'فيسبوك';
+  if (u.includes('facebook.com') || u.includes('fb.watch') || u.includes('fb.com')) return 'فيسبوك';
   if (u.includes('t.me') || u.includes('telegram.')) return 'تليجرام';
+  if (u.includes('vimeo.com')) return 'فيميو';
+  if (u.includes('dailymotion.com') || u.includes('dai.ly')) return 'ديلي موشن';
+  if (u.includes('soundcloud.com')) return 'ساوند كلاود';
+  if (u.includes('reddit.com') || u.includes('redd.it')) return 'ريديت';
+  if (u.includes('pinterest.com') || u.includes('pin.it')) return 'بنترست';
+  if (u.includes('twitch.tv')) return 'تويتش';
+  if (u.includes('snapchat.com')) return 'سناب شات';
+  if (u.includes('threads.net')) return 'ثريدز';
   return 'رابط وسائط';
 }
 
@@ -267,18 +275,16 @@ export async function downloadMediaToTemp(opts: {
     }
   }
 
-  const buildArgs = (clientProfile: string, relaxedFormat: boolean, useCookies: boolean): string[] => {
+  const buildArgs = (clientProfile: string, relaxedFormat: boolean, useCookies: boolean, mobileUa: boolean = false): string[] => {
     const a = [
       '--no-playlist',
       '--no-warnings',
       '--no-check-certificates',
       '--geo-bypass',
-      '--js-runtimes',
-      'deno',
-      '--js-runtimes',
-      'node',
-      '--remote-components',
-      'ejs:github',
+      '--retries',
+      '3',
+      '--fragment-retries',
+      '3',
       '-o',
       outTemplate,
     ];
@@ -286,10 +292,19 @@ export async function downloadMediaToTemp(opts: {
       a.push('--cookies', cookiesPath);
     }
     if (isYoutube) {
+      a.push('--js-runtimes', 'deno', '--js-runtimes', 'node', '--remote-components', 'ejs:github');
       a.push('--extractor-args', 'youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416');
       if (clientProfile) {
         a.push('--extractor-args', `youtube:player_client=${clientProfile}`);
       }
+    } else {
+      a.push(
+        '--user-agent',
+        mobileUa
+          ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
+          : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
+      );
+      a.push('--add-header', 'Accept-Language:ar,en-US;q=0.9,en;q=0.8');
     }
     if (opts.quality === 'audio') {
       a.push('-f', 'bestaudio[ext=m4a]/bestaudio/best', '--extract-audio', '--audio-format', 'm4a');
@@ -358,7 +373,11 @@ export async function downloadMediaToTemp(opts: {
         buildArgs('android_vr,ios', true, false),
         buildArgs('', true, false),
       ]
-    : [buildArgs('', false, false), buildArgs('', true, false)];
+    : [
+        buildArgs('', false, false, false),
+        buildArgs('', true, false, false),
+        buildArgs('', true, false, true),
+      ];
 
   try {
     let lastErr: unknown = null;

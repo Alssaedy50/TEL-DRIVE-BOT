@@ -920,12 +920,36 @@ private fun JobRowCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        val extBadge = job.fileName.substringAfterLast('.', "").uppercase().takeIf { it.length in 2..5 }
+                        val qualityBadge = when (job.quality?.lowercase()) {
+                            "1080", "720", "480", "360" -> "${job.quality}p"
+                            "audio" -> "صوت"
+                            "best" -> "أفضل جودة"
+                            else -> null
+                        }
                         Text(
-                            kind.labelAr,
+                            if (extBadge != null) "${kind.labelAr} $extBadge" else kind.labelAr,
                             fontSize = 10.sp,
                             color = mediaKindColor(kind),
                             fontWeight = FontWeight.SemiBold
                         )
+                        if (qualityBadge != null) {
+                            Text("•", fontSize = 10.sp, color = TextMuted)
+                            Text(
+                                qualityBadge,
+                                fontSize = 10.sp,
+                                color = BrandBlue,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        if (job.totalBytes > 0L && job.status != "running" && job.status != "completed") {
+                            Text("•", fontSize = 10.sp, color = TextMuted)
+                            Text(
+                                ArabicText.formatBytes(job.totalBytes),
+                                fontSize = 10.sp,
+                                color = TextSecondary
+                            )
+                        }
                         Text("•", fontSize = 10.sp, color = TextMuted)
                         Text(
                             buildString {

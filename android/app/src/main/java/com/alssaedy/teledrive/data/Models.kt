@@ -67,6 +67,7 @@ data class TransferJob(
     val driveFolderName: String? = null,
     val driveFileId: String? = null,
     val driveWebViewLink: String? = null,
+    val quality: String? = null,
     val errorMessageAr: String? = null,
     val createdAt: Long = 0L,
     val isLocal: Boolean = false,

@@ -389,7 +389,14 @@ async function ingestTelegramUpdateInFirestore(update, env, overrideFolder = nul
 
   const settings = { ...DEFAULT_USER_SETTINGS, ...(user.settings || {}) };
   const now = Date.now();
-  const jobId = `job_${now}_${randomHex(4)}`;
+  const msgKey = Number(msg.message_id || 0);
+  const jobId = msgKey > 0 ? `tg_${chatId}_${msgKey}` : `job_${now}_${randomHex(4)}`;
+  if (msgKey > 0) {
+    const existing = await fsGet(env, `jobs/${jobId}`).catch(() => null);
+    if (existing && !existing.deleted && (existing.status === 'queued' || existing.status === 'running' || existing.status === 'completed')) {
+      return false;
+    }
+  }
 
   if (doc || photo) {
     if (!user.driveLinked) return false;
@@ -639,13 +646,40 @@ async function dispatchCloudWorker(env, inputs) {
 }
 
 function detectPlatformAr(urlStr) {
-  const low = urlStr.toLowerCase();
+  const low = String(urlStr || '').toLowerCase();
   if (low.includes('youtube.com') || low.includes('youtu.be')) return 'يوتيوب';
   if (low.includes('tiktok.com')) return 'تيك توك';
-  if (low.includes('instagram.com')) return 'إنستغرام';
-  if (low.includes('facebook.com') || low.includes('fb.watch')) return 'فيسبوك';
+  if (low.includes('instagram.com') || low.includes('instagr.am')) return 'إنستغرام';
+  if (low.includes('facebook.com') || low.includes('fb.watch') || low.includes('fb.com')) return 'فيسبوك';
   if (low.includes('x.com') || low.includes('twitter.com')) return 'إكس';
+  if (low.includes('vimeo.com')) return 'فيميو';
+  if (low.includes('dailymotion.com') || low.includes('dai.ly')) return 'ديلي موشن';
+  if (low.includes('soundcloud.com')) return 'ساوند كلاود';
+  if (low.includes('reddit.com') || low.includes('redd.it')) return 'ريديت';
+  if (low.includes('pinterest.com') || low.includes('pin.it')) return 'بنترست';
+  if (low.includes('twitch.tv')) return 'تويتش';
+  if (low.includes('snapchat.com')) return 'سناب شات';
+  if (low.includes('threads.net')) return 'ثريدز';
   return 'رابط وسائط';
+}
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
+    .trim();
+}
+
+function extractMetaTag(html, key) {
+  const re1 = new RegExp(`<meta[^>]+(?:property|name)=["']${key}["'][^>]+content=["']([^"']+)["']`, 'i');
+  const re2 = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${key}["']`, 'i');
+  const m = html.match(re1) || html.match(re2);
+  return m ? decodeHtmlEntities(m[1]) : '';
 }
 
 
@@ -1126,7 +1160,7 @@ export default {
         const edgeBotReady = Boolean(await getBotToken(env).catch(() => ''));
         return jsonResp({
           ok: true,
-          ver: '1.2.17',
+          ver: '1.2.18',
           edgeBotReady,
           mode: 'github-actions-bridge',
           botUsername: (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim(),
@@ -1809,26 +1843,42 @@ export default {
           const platformAr = detectPlatformAr(mediaUrl);
           let title = `ملف من ${platformAr}`;
           let author = '';
+          let durationSec = 0;
           let isDirectFile = false;
           try {
-            if (platformAr === 'يوتيوب') {
-              const r = await fetch(
-                `https://www.youtube.com/oembed?url=${encodeURIComponent(mediaUrl)}&format=json`
-              );
+            const oembedUrls = {
+              'يوتيوب': `https://www.youtube.com/oembed?url=${encodeURIComponent(mediaUrl)}&format=json`,
+              'تيك توك': `https://www.tiktok.com/oembed?url=${encodeURIComponent(mediaUrl)}`,
+              'فيميو': `https://vimeo.com/api/oembed.json?url=${encodeURIComponent(mediaUrl)}`,
+              'ساوند كلاود': `https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(mediaUrl)}`,
+              'ديلي موشن': `https://www.dailymotion.com/services/oembed?format=json&url=${encodeURIComponent(mediaUrl)}`,
+            };
+            if (oembedUrls[platformAr]) {
+              const r = await fetch(oembedUrls[platformAr], {
+                headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+              });
               if (r.ok) {
-                const j = await r.json();
-                if (j.title) title = String(j.title);
-                if (j.author_name) author = String(j.author_name);
+                const j = await r.json().catch(() => ({}));
+                if (j.title) title = String(j.title).slice(0, 120);
+                if (j.author_name) author = String(j.author_name).slice(0, 80);
+                if (Number(j.duration || 0) > 0) durationSec = Number(j.duration);
               }
             } else {
-              const headRes = await fetch(mediaUrl, { method: 'HEAD', redirect: 'follow' });
-              const ctype = (headRes.headers.get('content-type') || '').toLowerCase();
-              const clen = Number(headRes.headers.get('content-length') || 0);
-              if (headRes.ok && ctype && !ctype.includes('text/html')) {
+              const pageRes = await fetch(mediaUrl, {
+                method: 'GET',
+                redirect: 'follow',
+                headers: {
+                  'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+                  'Accept-Language': 'ar,en-US;q=0.9,en;q=0.8',
+                },
+              });
+              const ctype = (pageRes.headers.get('content-type') || '').toLowerCase();
+              const clen = Number(pageRes.headers.get('content-length') || 0);
+              if (pageRes.ok && ctype && !ctype.includes('text/html') && !ctype.includes('application/xhtml')) {
                 isDirectFile = true;
-                const urlObj = new URL(mediaUrl);
+                const urlObj = new URL(pageRes.url || mediaUrl);
                 const rawName = decodeURIComponent(urlObj.pathname.split('/').pop() || 'file');
-                const ext = rawName.includes('.') ? rawName.split('.').pop().toLowerCase() : 'bin';
+                const ext = rawName.includes('.') ? rawName.split('.').pop().toLowerCase() : (ctype.includes('pdf') ? 'pdf' : 'mp4');
                 title = rawName;
                 return jsonResp({
                   title,
@@ -1841,29 +1891,58 @@ export default {
                   ],
                 });
               }
+              if (pageRes.ok && pageRes.body) {
+                const reader = pageRes.body.getReader();
+                const decoder = new TextDecoder('utf-8', { fatal: false });
+                let html = '';
+                while (html.length < 65536) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  html += decoder.decode(value, { stream: true });
+                  if (html.includes('</head>')) break;
+                }
+                try { reader.cancel(); } catch {}
+                const ogTitle = extractMetaTag(html, 'og:title') || extractMetaTag(html, 'twitter:title');
+                const ogDesc = extractMetaTag(html, 'og:description');
+                const ogSite = extractMetaTag(html, 'og:site_name');
+                const titleTag = (html.match(/<title[^>]*>([^<]+)<\/title>/i) || [])[1] || '';
+                const bestTitle = (ogTitle || decodeHtmlEntities(titleTag) || '').replace(/\s*\|\s*Facebook.*$/i, '').replace(/\s*-\s*Facebook.*$/i, '').trim();
+                if (bestTitle && bestTitle.toLowerCase() !== 'facebook' && bestTitle.toLowerCase() !== 'instagram' && bestTitle.toLowerCase() !== 'log in or sign up') {
+                  title = bestTitle.slice(0, 120);
+                } else if (ogDesc) {
+                  title = ogDesc.slice(0, 100);
+                }
+                if (ogSite && !author) author = ogSite.slice(0, 60);
+                const durMeta = Number(extractMetaTag(html, 'video:duration') || extractMetaTag(html, 'og:video:duration') || 0);
+                if (durMeta > 0) durationSec = durMeta;
+              }
             }
           } catch {
             // Fallback metadata
           }
+          const isAudioPlatform = platformAr === 'ساوند كلاود';
           return jsonResp({
             title,
             author,
             platformAr,
-            durationSec: 0,
+            durationSec,
             isDirectFile,
-            formats: [
-              { id: 'best', labelAr: 'أفضل جودة متاحة', quality: 'best', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
-              { id: '1080', labelAr: 'فيديو 1080p', quality: '1080', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
-              { id: '720', labelAr: 'فيديو 720p', quality: '720', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
-              { id: '480', labelAr: 'فيديو 480p', quality: '480', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
-              { id: 'audio', labelAr: 'صوت فقط (MP3)', quality: 'audio', ext: 'mp3', estimatedBytes: 0, isAudioOnly: true },
-            ],
+            formats: isAudioPlatform
+              ? [{ id: 'audio', labelAr: 'صوت عالي الجودة (M4A)', quality: 'audio', ext: 'm4a', estimatedBytes: 0, isAudioOnly: true }]
+              : [
+                  { id: 'best', labelAr: 'أفضل جودة متاحة (MP4)', quality: 'best', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
+                  { id: '1080', labelAr: 'فيديو 1080p (MP4)', quality: '1080', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
+                  { id: '720', labelAr: 'فيديو 720p (MP4)', quality: '720', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
+                  { id: '480', labelAr: 'فيديو 480p (MP4)', quality: '480', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
+                  { id: 'audio', labelAr: 'صوت فقط (M4A)', quality: 'audio', ext: 'm4a', estimatedBytes: 0, isAudioOnly: true },
+                ],
           });
         }
 
         // GET /api/jobs
         if (request.method === 'GET' && path === '/api/jobs') {
-          const jobs = await fsQueryJobsByUid(env, user.uid, 40);
+          const allJobs = await fsQueryJobsByUid(env, user.uid, 40);
+          const jobs = allJobs.filter((j) => !j.deleted);
           return jsonResp({ jobs });
         }
 
@@ -1911,10 +1990,26 @@ export default {
           }
 
           const now = Date.now();
-          const jobId = `job_${now}_${randomHex(4)}`;
           const quality = ['best', '1080', '720', '480', '360', 'audio'].includes(body.quality)
             ? body.quality
             : user.settings.defaultQuality;
+
+          // Prevent accidental duplicate active jobs for the exact same URL + destination + quality
+          const recentJobs = await fsQueryJobsByUid(env, user.uid, 20).catch(() => []);
+          const duplicate = recentJobs.find(
+            (j) =>
+              !j.deleted &&
+              (j.status === 'queued' || j.status === 'running') &&
+              j.mediaUrl === mediaUrl &&
+              j.destination === destination &&
+              (j.quality || '') === quality &&
+              now - Number(j.createdAt || 0) < 10 * 60 * 1000
+          );
+          if (duplicate) {
+            return jsonResp({ ok: true, job: duplicate, deduplicated: true });
+          }
+
+          const jobId = `job_${now}_${randomHex(4)}`;
           const isAudio = quality === 'audio';
           const rawTitle = String(body.title || 'ملف وسائط').trim().replace(/[\\/:*?"<>|]/g, '_');
           const fileName = rawTitle.endsWith(isAudio ? '.mp3' : '.mp4')
@@ -1987,6 +2082,9 @@ export default {
           const jobId = decodeURIComponent(deleteJobMatch[1]);
           const job = await fsGet(env, `jobs/${jobId}`);
           if (job && job.uid === user.uid) {
+            if (job.status === 'queued' || job.status === 'running') {
+              await fsSet(env, `jobs/${jobId}`, { status: 'cancelled', deleted: true, updatedAt: Date.now() }, true).catch(() => {});
+            }
             await fsDelete(env, `jobs/${jobId}`);
           }
           return jsonResp({ ok: true });
