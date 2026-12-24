@@ -136,6 +136,10 @@ class MainActivity : ComponentActivity() {
                                         onQualityChange = viewModel::setQuality,
                                         onSelectTransferFolder = viewModel::setTransferFolder,
                                         onListSubfolders = viewModel::listSubfolders,
+                                        onTogglePlaylistItem = viewModel::togglePlaylistItem,
+                                        onSelectAllPlaylist = viewModel::selectAllPlaylistItems,
+                                        onClearPlaylist = viewModel::clearPlaylistSelection,
+                                        onTogglePlaylistSubfolder = viewModel::setCreatePlaylistSubfolder,
                                         onInspect = { viewModel.inspectUrl(false) },
                                         onStart = viewModel::startTransfer
                                     )

@@ -1168,7 +1168,7 @@ export default {
         const edgeBotReady = Boolean(await getBotToken(env).catch(() => ''));
         return jsonResp({
           ok: true,
-          ver: '1.2.19',
+          ver: '1.2.20',
           edgeBotReady,
           mode: 'github-actions-bridge',
           botUsername: (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim(),
@@ -2053,6 +2053,89 @@ export default {
             dispatchCloudWorker(env, { job_id: jobId, max_minutes: '40' })
           );
           return jsonResp({ ok: true, job });
+        }
+
+        // POST /api/jobs/start-batch (YouTube Playlist batch enqueue)
+        if (request.method === 'POST' && path === '/api/jobs/start-batch') {
+          const body = await request.json().catch(() => ({}));
+          const rawItems = Array.isArray(body.items) ? body.items.slice(0, 100) : [];
+          if (rawItems.length === 0) {
+            return jsonResp({ errorAr: 'اختر فيديو واحداً على الأقل من القائمة.' }, 400);
+          }
+          const destination =
+            body.destination === 'telegram'
+              ? 'telegram'
+              : body.destination === 'phone'
+              ? 'phone'
+              : 'drive';
+          if ((destination === 'drive' || destination === 'phone') && !user.driveLinked) {
+            return jsonResp({ errorAr: 'يرجى ربط حساب درايف من الإعدادات أولاً.' }, 400);
+          }
+          if (destination === 'telegram' && !user.telegramChatId) {
+            return jsonResp({ errorAr: 'يرجى ربط حساب تليجرام من الإعدادات أولاً.' }, 400);
+          }
+          const quality = ['best', '1080', '720', '480', '360', 'audio'].includes(body.quality)
+            ? body.quality
+            : user.settings.defaultQuality;
+          const isAudio = quality === 'audio';
+          const folderId = body.folderId || user.settings.defaultFolderId || null;
+          const folderName = body.folderName || user.settings.defaultFolderName || 'درايف';
+          const explicitFolder = Boolean(body.folderId);
+
+          const recentJobs = await fsQueryJobsByUid(env, user.uid, 40).catch(() => []);
+          const activeKeys = new Set(
+            recentJobs
+              .filter((j) => !j.deleted && (j.status === 'queued' || j.status === 'running'))
+              .map((j) => `${j.mediaUrl}|${j.destination}|${j.quality || ''}`)
+          );
+
+          const now = Date.now();
+          let queuedCount = 0;
+          let skippedCount = 0;
+          for (let idx = 0; idx < rawItems.length; idx++) {
+            const it = rawItems[idx] || {};
+            const mediaUrl = String(it.url || '').trim();
+            if (!mediaUrl.startsWith('http://') && !mediaUrl.startsWith('https://')) continue;
+            const key = `${mediaUrl}|${destination}|${quality}`;
+            if (activeKeys.has(key)) {
+              skippedCount++;
+              continue;
+            }
+            activeKeys.add(key);
+            const rawTitle = String(it.title || `فيديو ${idx + 1}`).trim().replace(/[\/:*?"<>|]/g, '_');
+            const ext = isAudio ? '.m4a' : '.mp4';
+            const fileName = rawTitle.endsWith(ext) ? rawTitle : `${rawTitle}${ext}`;
+            const jobId = `job_${now + idx}_${randomHex(4)}`;
+            const job = {
+              id: jobId,
+              uid: user.uid,
+              source: 'media_url',
+              destination,
+              lane: 'light',
+              status: 'queued',
+              fileName,
+              mimeType: isAudio ? 'audio/mp4' : 'video/mp4',
+              totalBytes: 0,
+              bytesTransferred: 0,
+              speedBps: 0,
+              queuePosition: idx + 1,
+              telegramChatId: user.telegramChatId || null,
+              mediaUrl,
+              quality,
+              driveFolderId: folderId,
+              driveFolderName: folderName,
+              explicitFolder,
+              errorMessageAr: null,
+              createdAt: now + idx,
+              updatedAt: now + idx,
+            };
+            await fsSet(env, `jobs/${jobId}`, job, false);
+            queuedCount++;
+          }
+          if (queuedCount > 0) {
+            ctx.waitUntil(dispatchCloudWorker(env, { max_minutes: '40' }));
+          }
+          return jsonResp({ ok: true, queuedCount, skippedCount });
         }
 
         // POST /api/jobs/:jobId/action

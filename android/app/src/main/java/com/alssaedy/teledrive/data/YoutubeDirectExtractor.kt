@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request as NpRequest
 import org.schabi.newpipe.extractor.downloader.Response as NpResponse
@@ -99,6 +100,76 @@ class YoutubeDirectExtractor {
             "(?:youtube\\.com/watch\\?[^#]*v=|youtu\\.be/|youtube\\.com/shorts/|youtube\\.com/embed/)([A-Za-z0-9_-]{11})"
         )
         return regex.find(url)?.groupValues?.getOrNull(1)
+    }
+
+    fun extractPlaylistId(url: String): String? {
+        val low = url.lowercase()
+        if (!low.contains("youtube.com") && !low.contains("youtu.be")) return null
+        val listId = Regex("[?&]list=([A-Za-z0-9_-]{10,})").find(url)?.groupValues?.getOrNull(1) ?: return null
+        // Skip auto-generated YouTube Radio mixes (RD...) when a single watch video is also specified
+        val isPurePlaylist = low.contains("/playlist")
+        if (!isPurePlaylist && listId.startsWith("RD")) return null
+        return listId
+    }
+
+    suspend fun inspectPlaylist(url: String): MediaInspectResult? = withContext(Dispatchers.IO) {
+        val listId = extractPlaylistId(url) ?: return@withContext null
+        val playlistUrl = "https://www.youtube.com/playlist?list=$listId"
+        runCatching {
+            val extractor = ServiceList.YouTube.getPlaylistExtractor(playlistUrl)
+            extractor.fetchPage()
+            val title = extractor.name.orEmpty().trim().ifBlank { "قائمة تشغيل يوتيوب" }
+            val uploader = runCatching { extractor.uploaderName.orEmpty().trim() }.getOrDefault("")
+            val items = mutableListOf<PlaylistVideoItem>()
+            val seen = mutableSetOf<String>()
+
+            fun collect(list: List<StreamInfoItem>?) {
+                list?.forEach { item ->
+                    val itemUrl = item.url.orEmpty().trim()
+                    if (itemUrl.isNotBlank() && seen.add(itemUrl) && items.size < 200) {
+                        items.add(
+                            PlaylistVideoItem(
+                                url = itemUrl,
+                                title = item.name.orEmpty().trim().ifBlank { "فيديو ${items.size + 1}" },
+                                durationSec = item.duration.toInt().coerceAtLeast(0),
+                                author = item.uploaderName.orEmpty().trim()
+                            )
+                        )
+                    }
+                }
+            }
+
+            var page = extractor.initialPage
+            collect(page.items)
+            var hops = 0
+            while (page.hasNextPage() && items.size < 200 && hops < 4) {
+                hops++
+                val next = page.nextPage ?: break
+                page = extractor.getPage(next)
+                collect(page.items)
+            }
+            if (items.isEmpty()) return@runCatching null
+
+            val totalDur = items.sumOf { it.durationSec }
+            val formats = listOf(
+                MediaFormatOption("best", "أفضل جودة متاحة", "best", "mp4", 0L, false),
+                MediaFormatOption("1080", "فيديو 1080p", "1080", "mp4", 0L, false),
+                MediaFormatOption("720", "فيديو 720p", "720", "mp4", 0L, false),
+                MediaFormatOption("480", "فيديو 480p", "480", "mp4", 0L, false),
+                MediaFormatOption("360", "فيديو 360p", "360", "mp4", 0L, false),
+                MediaFormatOption("audio", "صوت فقط", "audio", "m4a", 0L, true)
+            )
+            MediaInspectResult(
+                title = title,
+                platformAr = "قائمة يوتيوب",
+                durationSec = totalDur,
+                formats = formats,
+                author = uploader,
+                isDirectFile = false,
+                isPlaylist = true,
+                playlistItems = items
+            )
+        }.getOrNull()
     }
 
     private fun parseHeightFromResolution(res: String?): Int {

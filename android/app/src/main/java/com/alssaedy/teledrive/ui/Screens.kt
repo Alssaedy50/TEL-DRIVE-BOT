@@ -141,6 +141,10 @@ fun HomeScreen(
     onQualityChange: (String) -> Unit,
     onSelectTransferFolder: (String?, String?) -> Unit,
     onListSubfolders: suspend (String) -> List<DriveFolder> = { emptyList() },
+    onTogglePlaylistItem: (String) -> Unit = {},
+    onSelectAllPlaylist: () -> Unit = {},
+    onClearPlaylist: () -> Unit = {},
+    onTogglePlaylistSubfolder: (Boolean) -> Unit = {},
     onInspect: () -> Unit,
     onStart: () -> Unit
 ) {
@@ -600,6 +604,115 @@ fun HomeScreen(
                         )
                     }
 
+                    // Playlist videos selector
+                    if (inspected.isPlaylist && inspected.playlistItems.isNotEmpty()) {
+                        val selectedCount = inspected.playlistItems.count { it.url in state.selectedPlaylistUrls }
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider(color = CardBorder)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "الفيديوهات المختارة: $selectedCount / ${inspected.playlistItems.size}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = BrandBlue
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(
+                                    onClick = onSelectAllPlaylist,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(26.dp)
+                                ) {
+                                    Text("تحديد الكل", fontSize = 11.sp, color = BrandTeal)
+                                }
+                                TextButton(
+                                    onClick = onClearPlaylist,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(26.dp)
+                                ) {
+                                    Text("إلغاء", fontSize = 11.sp, color = TextMuted)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 210.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(inspected.playlistItems.size, key = { inspected.playlistItems[it].url }) { idx ->
+                                val item = inspected.playlistItems[idx]
+                                val checked = item.url in state.selectedPlaylistUrls
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (checked) AccentPillBg.copy(alpha = 0.55f) else CardElevated,
+                                    border = BorderStroke(0.8.dp, if (checked) AccentPillBorder else CardBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onTogglePlaylistItem(item.url) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { onTogglePlaylistItem(item.url) },
+                                            modifier = Modifier.size(20.dp),
+                                            colors = CheckboxDefaults.colors(
+                                                checkedColor = BrandBlue,
+                                                uncheckedColor = TextMuted
+                                            )
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "${idx + 1}. ${item.title}",
+                                            fontSize = 11.5.sp,
+                                            color = TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (item.durationSec > 0) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                ArabicText.formatDuration(item.durationSec),
+                                                fontSize = 10.sp,
+                                                color = TextMuted
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (state.selectedDestination == "drive") {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onTogglePlaylistSubfolder(!state.createPlaylistSubfolder) },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    "إنشاء مجلد فرعي باسم القائمة تلقائياً في درايف",
+                                    fontSize = 11.5.sp,
+                                    color = TextSecondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = state.createPlaylistSubfolder,
+                                    onCheckedChange = onTogglePlaylistSubfolder
+                                )
+                            }
+                        }
+                    }
+
                     // Real available formats with real sizes
                     if (inspected.formats.isNotEmpty()) {
                         Spacer(Modifier.height(12.dp))
@@ -647,8 +760,16 @@ fun HomeScreen(
                                 modifier = Modifier.size(19.dp)
                             )
                             Spacer(Modifier.width(6.dp))
+                            val selectedPlCount = if (inspected.isPlaylist) {
+                                inspected.playlistItems.count { it.url in state.selectedPlaylistUrls }
+                            } else 0
                             Text(
-                                if (state.selectedDestination == "phone") ArabicText.BTN_DOWNLOAD_PHONE else ArabicText.BTN_START,
+                                when {
+                                    inspected.isPlaylist && state.selectedDestination == "phone" -> "تنزيل إلى الهاتف ($selectedPlCount فيديو)"
+                                    inspected.isPlaylist -> "بدء النقل ($selectedPlCount فيديو)"
+                                    state.selectedDestination == "phone" -> ArabicText.BTN_DOWNLOAD_PHONE
+                                    else -> ArabicText.BTN_START
+                                },
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )

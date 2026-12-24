@@ -45,13 +45,22 @@ data class MediaFormatOption(
     val isAudioOnly: Boolean
 )
 
+data class PlaylistVideoItem(
+    val url: String,
+    val title: String,
+    val durationSec: Int = 0,
+    val author: String = ""
+)
+
 data class MediaInspectResult(
     val title: String,
     val platformAr: String,
     val durationSec: Int,
     val formats: List<MediaFormatOption>,
     val author: String = "",
-    val isDirectFile: Boolean = false
+    val isDirectFile: Boolean = false,
+    val isPlaylist: Boolean = false,
+    val playlistItems: List<PlaylistVideoItem> = emptyList()
 )
 
 data class TransferJob(

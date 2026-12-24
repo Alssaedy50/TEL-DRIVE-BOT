@@ -63,6 +63,8 @@ data class MainUiState(
     val isLoadingDriveFiles: Boolean = false,
     val transferFolderId: String? = null,
     val transferFolderName: String? = null,
+    val selectedPlaylistUrls: Set<String> = emptySet(),
+    val createPlaylistSubfolder: Boolean = true,
     val youtubeCookiesConfigured: Boolean = false,
     val members: List<AllowedMember> = emptyList(),
     val maxMembers: Int = 50
@@ -372,6 +374,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _state.update { it.copy(isInspecting = true, inspectResult = null) }
 
+        // 0. YouTube Playlist on-phone inspection via NewPipe PlaylistExtractor
+        val playlistRes = if (youtubeExtractor.extractPlaylistId(url) != null) {
+            runCatching { youtubeExtractor.inspectPlaylist(url) }.getOrNull()
+        } else null
+        if (playlistRes != null && playlistRes.playlistItems.isNotEmpty()) {
+            val defaultQ = playlistRes.formats.firstOrNull { it.quality == _state.value.selectedQuality }?.quality
+                ?: "720"
+            _state.update {
+                it.copy(
+                    isInspecting = false,
+                    inspectResult = playlistRes,
+                    selectedQuality = defaultQ,
+                    selectedPlaylistUrls = playlistRes.playlistItems.map { item -> item.url }.toSet()
+                )
+            }
+            return@launch
+        }
+
         // 1. Direct YouTube on-phone InnerTube inspection (real formats, real sizes, real duration)
         val localYt = if (youtubeExtractor.extractVideoId(url) != null) {
             runCatching { youtubeExtractor.inspect(url) }.getOrNull()
@@ -420,6 +440,92 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val inspected = s.inspectResult
+        if (inspected?.isPlaylist == true && inspected.playlistItems.isNotEmpty()) {
+            val selectedItems = inspected.playlistItems.filter { it.url in s.selectedPlaylistUrls }
+            if (selectedItems.isEmpty()) {
+                _state.update { it.copy(messageAr = "اختر فيديو واحداً على الأقل من القائمة.") }
+                return@launch
+            }
+            _state.update { it.copy(isBusy = true) }
+            if (s.selectedDestination == "phone") {
+                var started = 0
+                var failed = 0
+                for (item in selectedItems) {
+                    val stream = runCatching { youtubeExtractor.extractDirectStream(item.url, s.selectedQuality) }.getOrNull()
+                    if (stream != null) {
+                        enqueuePhoneDownload(
+                            url = stream.directUrl,
+                            title = stream.fileName,
+                            mimeType = stream.mimeType,
+                            extHint = if (s.selectedQuality == "audio") "m4a" else "mp4",
+                            expectedBytes = stream.estimatedBytes,
+                            authToken = null,
+                            userAgent = stream.userAgent,
+                            audioUrl = stream.audioUrl,
+                            fallbackUrl = stream.fallbackUrl
+                        )
+                        started++
+                    } else {
+                        failed++
+                    }
+                }
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        inputUrl = "",
+                        inspectResult = null,
+                        selectedPlaylistUrls = emptySet(),
+                        messageAr = if (started > 0) {
+                            "بدأ تنزيل $started فيديو من القائمة إلى الهاتف" + if (failed > 0) " (تعذّر استخراج $failed)." else "."
+                        } else {
+                            "تعذّر استخراج روابط التنزيل المباشر للقائمة حالياً."
+                        }
+                    )
+                }
+                return@launch
+            } else {
+                runCatching {
+                    var targetFolderId = s.transferFolderId ?: s.profile.settings.defaultFolderId
+                    var targetFolderName = s.transferFolderName ?: s.profile.settings.defaultFolderName
+                    if (s.selectedDestination == "drive" && s.createPlaylistSubfolder) {
+                        val safeFolderName = inspected.title
+                            .replace(Regex("[\\/:*?"<>|]"), " ")
+                            .trim()
+                            .take(60)
+                            .ifBlank { "قائمة يوتيوب" }
+                        val created = runCatching { api.createDriveFolder(safeFolderName, targetFolderId) }.getOrNull()
+                        if (created != null && created.id.isNotBlank()) {
+                            targetFolderId = created.id
+                            targetFolderName = created.name
+                        }
+                    }
+                    api.startCloudBatchJobs(
+                        items = selectedItems,
+                        destination = s.selectedDestination,
+                        quality = s.selectedQuality,
+                        folderId = targetFolderId,
+                        folderName = targetFolderName
+                    )
+                }.onSuccess { (queued, skipped) ->
+                    _state.update {
+                        it.copy(
+                            isBusy = false,
+                            inputUrl = "",
+                            inspectResult = null,
+                            selectedPlaylistUrls = emptySet(),
+                            messageAr = "تمت إضافة $queued فيديو من القائمة إلى طابور النقل السحابي" +
+                                if (skipped > 0) " (تم تجاهل $skipped مكرر)." else "."
+                        )
+                    }
+                    refreshJobsOnce()
+                }.onFailure { err ->
+                    val msg = if (err is ApiException) err.messageAr else "تعذّر بدء نقل قائمة التشغيل."
+                    _state.update { it.copy(isBusy = false, messageAr = msg) }
+                }
+                return@launch
+            }
+        }
+
         val isDirectFileUrl = inspected?.isDirectFile == true ||
             Regex("\\.(mp4|mp3|m4a|pdf|zip|rar|apk|jpg|jpeg|png|webp)(\\?.*)?$", RegexOption.IGNORE_CASE).containsMatchIn(url)
 
@@ -767,6 +873,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setTransferFolder(folderId: String?, folderName: String?) {
         _state.update { it.copy(transferFolderId = folderId, transferFolderName = folderName) }
+    }
+
+    fun togglePlaylistItem(url: String) {
+        _state.update { cur ->
+            val next = cur.selectedPlaylistUrls.toMutableSet()
+            if (!next.add(url)) next.remove(url)
+            cur.copy(selectedPlaylistUrls = next)
+        }
+    }
+
+    fun selectAllPlaylistItems() {
+        _state.update { cur ->
+            val all = cur.inspectResult?.playlistItems?.map { it.url }?.toSet().orEmpty()
+            cur.copy(selectedPlaylistUrls = all)
+        }
+    }
+
+    fun clearPlaylistSelection() {
+        _state.update { it.copy(selectedPlaylistUrls = emptySet()) }
+    }
+
+    fun setCreatePlaylistSubfolder(enabled: Boolean) {
+        _state.update { it.copy(createPlaylistSubfolder = enabled) }
     }
 
     fun setDriveSort(sort: String) {

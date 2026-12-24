@@ -322,6 +322,27 @@ class EngineApiClient(context: Context? = null) {
         )
     }
 
+    suspend fun startCloudBatchJobs(
+        items: List<PlaylistVideoItem>,
+        destination: String,
+        quality: String,
+        folderId: String?,
+        folderName: String?
+    ): Pair<Int, Int> {
+        val arr = JSONArray()
+        items.forEach { item ->
+            arr.put(JSONObject().put("url", item.url).put("title", item.title))
+        }
+        val body = JSONObject()
+            .put("items", arr)
+            .put("destination", destination)
+            .put("quality", quality)
+        if (!folderId.isNullOrBlank()) body.put("folderId", folderId)
+        if (!folderName.isNullOrBlank()) body.put("folderName", folderName)
+        val res = requestJson("POST", "/api/jobs/start-batch", body)
+        return res.optInt("queuedCount", 0) to res.optInt("skippedCount", 0)
+    }
+
     suspend fun startCloudJob(
         url: String,
         destination: String,
