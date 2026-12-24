@@ -2,6 +2,8 @@ package com.alssaedy.teledrive.ui
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import java.io.File
+import androidx.core.content.FileProvider
 import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebView
@@ -2370,6 +2372,12 @@ fun SettingsScreen(
     onRemoveMember: (String) -> Unit,
     onSaveYoutubeCookies: (String) -> Unit,
     onClearYoutubeCookies: () -> Unit,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit = {},
+    onCheckUpdatesNow: () -> Unit = {},
+    onDownloadUpdate: (String) -> Unit = {},
+    onPauseUpdateDownload: () -> Unit = {},
+    onResumeUpdateDownload: () -> Unit = {},
+    onCancelUpdateDownload: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     var memberEmail by remember { mutableStateOf("") }
@@ -2828,6 +2836,316 @@ fun SettingsScreen(
                                 modifier = Modifier.size(30.dp)
                             ) {
                                 Icon(Icons.Rounded.Close, contentDescription = null, tint = StatusRed, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            val ctx = LocalContext.current
+            val upd = state.appUpdateInfo
+            val dl = state.updateDownload
+            RefinedCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            tint = BrandBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text("تحديثات التطبيق (GitHub)", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "الإصدار الحالي: v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onCheckUpdatesNow,
+                        enabled = !state.isCheckingUpdates,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        if (state.isCheckingUpdates) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = BrandBlue)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text("فحص الآن", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "فحص التحديثات تلقائياً عند فتح التطبيق",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = state.autoCheckUpdates,
+                        onCheckedChange = onToggleAutoCheckUpdates
+                    )
+                }
+
+                if (!state.appUpdateErrorAr.isNullOrBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(state.appUpdateErrorAr, style = MaterialTheme.typography.bodySmall, color = StatusRed)
+                }
+
+                if (upd != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (upd.hasNewerVersion) StatusGreen.copy(alpha = 0.12f) else SurfaceDark,
+                        border = BorderStroke(
+                            1.dp,
+                            if (upd.hasNewerVersion) StatusGreen.copy(alpha = 0.35f) else CardBorder
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    if (upd.hasNewerVersion) "يتوفر تحديث جديد: ${upd.tagName}" else "أنت على أحدث إصدار (${upd.tagName})",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (upd.hasNewerVersion) StatusGreen else TextPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (upd.publishedAt.isNotBlank()) {
+                                    Text(upd.publishedAt, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                                }
+                            }
+                            if (upd.releaseNotes.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    upd.releaseNotes.replace("**", "").take(220),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (upd.apkUrl.isNotBlank()) {
+                                    Button(
+                                        onClick = { onDownloadUpdate("apk") },
+                                        enabled = dl.status != "downloading",
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.Black),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        val sz = if (upd.apkSizeBytes > 0L) " (${formatBytesAr(upd.apkSizeBytes)})" else ""
+                                        Text(
+                                            "تحميل APK$sz",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (upd.zipUrl.isNotBlank()) {
+                                    OutlinedButton(
+                                        onClick = { onDownloadUpdate("zip") },
+                                        enabled = dl.status != "downloading",
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.5f)),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        val sz = if (upd.zipSizeBytes > 0L) " (${formatBytesAr(upd.zipSizeBytes)})" else ""
+                                        Text(
+                                            "تحميل ZIP$sz",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = BrandBlue,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (dl.status != "idle" && dl.status != "cancelled") {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SurfaceDark,
+                        border = BorderStroke(1.dp, CardBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    dl.fileName.ifBlank { "تحديث ناقل" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                val statusLabel = when (dl.status) {
+                                    "downloading" -> "جاري التحميل ${dl.percent}%"
+                                    "paused" -> "متوقف مؤقتاً ${dl.percent}%"
+                                    "interrupted" -> "بانتظار عودة الإنترنت ${dl.percent}%"
+                                    "completed" -> "اكتمل التحميل"
+                                    else -> "تعذّر التحميل"
+                                }
+                                Text(
+                                    statusLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when (dl.status) {
+                                        "completed" -> StatusGreen
+                                        "interrupted", "failed" -> StatusAmber
+                                        else -> BrandBlue
+                                    }
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = {
+                                    if (dl.status == "completed") 1f else (dl.percent / 100f).coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = if (dl.status == "completed") StatusGreen else BrandBlue,
+                                trackColor = CardBorder
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            val sizeLine = buildString {
+                                append(formatBytesAr(dl.bytesDownloaded))
+                                if (dl.totalBytes > 0L) {
+                                    append(" / ")
+                                    append(formatBytesAr(dl.totalBytes))
+                                }
+                                if (dl.status == "downloading" && dl.speedBps > 0L) {
+                                    append(" • ")
+                                    append(formatBytesAr(dl.speedBps))
+                                    append("/ث")
+                                }
+                            }
+                            Text(sizeLine, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+
+                            if (!dl.errorAr.isNullOrBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(dl.errorAr, style = MaterialTheme.typography.labelSmall, color = StatusAmber)
+                            }
+
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                when (dl.status) {
+                                    "downloading" -> {
+                                        OutlinedButton(
+                                            onClick = onPauseUpdateDownload,
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.weight(1f).height(36.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp)
+                                        ) {
+                                            Text("إيقاف مؤقت", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        OutlinedButton(
+                                            onClick = onCancelUpdateDownload,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, StatusRed.copy(alpha = 0.4f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusRed),
+                                            modifier = Modifier.height(36.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp)
+                                        ) {
+                                            Text("إلغاء", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    "paused", "interrupted", "failed" -> {
+                                        Button(
+                                            onClick = onResumeUpdateDownload,
+                                            shape = RoundedCornerShape(8.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.Black),
+                                            modifier = Modifier.weight(1f).height(36.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp)
+                                        ) {
+                                            Text("استئناف التحميل", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                        }
+                                        OutlinedButton(
+                                            onClick = onCancelUpdateDownload,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, StatusRed.copy(alpha = 0.4f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusRed),
+                                            modifier = Modifier.height(36.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp)
+                                        ) {
+                                            Text("إلغاء", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    "completed" -> {
+                                        Button(
+                                            onClick = {
+                                                runCatching {
+                                                    val file = File(dl.savedPath)
+                                                    if (!file.exists()) return@runCatching
+                                                    val uri = FileProvider.getUriForFile(
+                                                        ctx,
+                                                        "${ctx.packageName}.fileprovider",
+                                                        file
+                                                    )
+                                                    val mime = if (dl.format == "zip") "application/zip" else "application/vnd.android.package-archive"
+                                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                        setDataAndType(uri, mime)
+                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                    ctx.startActivity(intent)
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = StatusGreen, contentColor = Color.Black),
+                                            modifier = Modifier.weight(1f).height(36.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp)
+                                        ) {
+                                            Text(
+                                                if (dl.format == "zip") "فتح ملف ZIP" else "تثبيت التحديث الآن",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

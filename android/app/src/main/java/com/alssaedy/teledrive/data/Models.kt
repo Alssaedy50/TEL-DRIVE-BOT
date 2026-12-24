@@ -145,3 +145,34 @@ fun estimateMediaBytes(durationSec: Int, quality: String): Long {
     }
     return durationSec.toLong() * bytesPerSec
 }
+
+
+data class AppUpdateInfo(
+    val tagName: String = "",
+    val versionName: String = "",
+    val releaseNotes: String = "",
+    val publishedAt: String = "",
+    val apkUrl: String = "",
+    val apkName: String = "",
+    val apkSizeBytes: Long = 0L,
+    val zipUrl: String = "",
+    val zipName: String = "",
+    val zipSizeBytes: Long = 0L,
+    val hasNewerVersion: Boolean = false
+)
+
+data class AppUpdateDownloadState(
+    val status: String = "idle", // idle, downloading, paused, interrupted, completed, failed
+    val format: String = "apk",
+    val versionTag: String = "",
+    val fileName: String = "",
+    val url: String = "",
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBps: Long = 0L,
+    val savedPath: String = "",
+    val errorAr: String? = null
+) {
+    val percent: Int
+        get() = if (totalBytes > 0L) ((bytesDownloaded * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path name="updates" path="Download/updates/" />
+    <external-files-path name="ext_downloads" path="Download/" />
+    <cache-path name="cache" path="." />
+</paths>

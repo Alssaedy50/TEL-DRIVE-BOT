@@ -193,6 +193,12 @@ class MainActivity : ComponentActivity() {
                                         onRemoveMember = viewModel::removeMember,
                                         onSaveYoutubeCookies = viewModel::saveYoutubeCookies,
                                         onClearYoutubeCookies = viewModel::clearYoutubeCookies,
+                                        onToggleAutoCheckUpdates = viewModel::setAutoCheckUpdates,
+                                        onCheckUpdatesNow = { viewModel.checkForAppUpdates(silent = false) },
+                                        onDownloadUpdate = viewModel::startUpdateDownload,
+                                        onPauseUpdateDownload = viewModel::pauseUpdateDownload,
+                                        onResumeUpdateDownload = viewModel::resumeUpdateDownload,
+                                        onCancelUpdateDownload = viewModel::cancelUpdateDownload,
                                         onSignOut = viewModel::signOut
                                     )
                                 }

@@ -1,6 +1,18 @@
 package com.alssaedy.teledrive.ui
 
 import android.app.Application
+import java.io.File
+import org.json.JSONObject
+import okhttp3.Request
+import okhttp3.OkHttpClient
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import com.alssaedy.teledrive.worker.UpdateDownloadWorker
+import com.alssaedy.teledrive.data.AppUpdateInfo
+import com.alssaedy.teledrive.data.AppUpdateDownloadState
+import com.alssaedy.teledrive.BuildConfig
+import android.os.Environment
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.BackoffPolicy
@@ -63,6 +75,11 @@ data class MainUiState(
     val isLoadingDriveFiles: Boolean = false,
     val transferFolderId: String? = null,
     val transferFolderName: String? = null,
+    val autoCheckUpdates: Boolean = true,
+    val isCheckingUpdates: Boolean = false,
+    val appUpdateInfo: AppUpdateInfo? = null,
+    val appUpdateErrorAr: String? = null,
+    val updateDownload: AppUpdateDownloadState = AppUpdateDownloadState(),
     val selectedPlaylistUrls: Set<String> = emptySet(),
     val createPlaylistSubfolder: Boolean = true,
     val youtubeCookiesConfigured: Boolean = false,
@@ -98,9 +115,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
+    private val updatePrefs by lazy {
+        getApplication<Application>().getSharedPreferences(UpdateDownloadWorker.PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    private val githubHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .build()
+    }
+
     init {
         checkServerHealth()
         observeLocalDownloads()
+        initAppUpdater()
         if (auth?.currentUser != null) {
             refreshAccount()
             startJobsPolling()
@@ -1163,5 +1192,316 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         jobsPollingJob?.cancel()
         autoInspectJob?.cancel()
+    }
+
+    private fun initAppUpdater() {
+        val autoEnabled = updatePrefs.getBoolean("auto_check_updates", true)
+        _state.update {
+            it.copy(
+                autoCheckUpdates = autoEnabled,
+                updateDownload = readSavedUpdateDownloadState()
+            )
+        }
+        observeUpdateDownload()
+        if (autoEnabled) {
+            val lastCheck = updatePrefs.getLong("last_update_check_at", 0L)
+            if (System.currentTimeMillis() - lastCheck > 4L * 60L * 60L * 1000L) {
+                checkForAppUpdates(silent = true)
+            }
+        }
+    }
+
+    private fun readSavedUpdateDownloadState(): AppUpdateDownloadState {
+        val status = updatePrefs.getString("dl_status", "idle") ?: "idle"
+        val fileName = updatePrefs.getString("dl_file_name", "") ?: ""
+        val savedPath = updatePrefs.getString("dl_saved_path", "") ?: ""
+        val validStatus = if (status == "completed" && savedPath.isNotBlank() && !File(savedPath).exists()) {
+            "idle"
+        } else {
+            status
+        }
+        return AppUpdateDownloadState(
+            status = validStatus,
+            format = updatePrefs.getString("dl_format", "apk") ?: "apk",
+            versionTag = updatePrefs.getString("dl_version", "") ?: "",
+            fileName = fileName,
+            url = updatePrefs.getString("dl_url", "") ?: "",
+            bytesDownloaded = updatePrefs.getLong("dl_bytes", 0L),
+            totalBytes = updatePrefs.getLong("dl_total", 0L),
+            speedBps = updatePrefs.getLong("dl_speed", 0L),
+            savedPath = savedPath,
+            errorAr = updatePrefs.getString("dl_error", "")?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    private fun observeUpdateDownload() {
+        viewModelScope.launch {
+            workManager.getWorkInfosForUniqueWorkFlow(UpdateDownloadWorker.UNIQUE_WORK_NAME)
+                .collectLatest { infos ->
+                    val saved = readSavedUpdateDownloadState()
+                    val info = infos.firstOrNull()
+                    if (info == null) {
+                        _state.update { it.copy(updateDownload = saved) }
+                        return@collectLatest
+                    }
+                    val updated = when (info.state) {
+                        WorkInfo.State.RUNNING -> {
+                            val p = info.progress
+                            val bytes = p.getLong(UpdateDownloadWorker.KEY_BYTES_DOWNLOADED, saved.bytesDownloaded)
+                            val total = p.getLong(UpdateDownloadWorker.KEY_TOTAL_BYTES, saved.totalBytes)
+                            val speed = p.getLong(UpdateDownloadWorker.KEY_SPEED_BPS, saved.speedBps)
+                            saved.copy(
+                                status = "downloading",
+                                bytesDownloaded = bytes,
+                                totalBytes = total,
+                                speedBps = speed,
+                                errorAr = null
+                            )
+                        }
+                        WorkInfo.State.ENQUEUED -> {
+                            if (saved.status == "interrupted") saved else saved.copy(status = "downloading")
+                        }
+                        WorkInfo.State.SUCCEEDED -> {
+                            val outPath = info.outputData.getString(UpdateDownloadWorker.KEY_SAVED_PATH)
+                                ?.takeIf { it.isNotBlank() } ?: saved.savedPath
+                            saved.copy(status = "completed", savedPath = outPath, speedBps = 0L, errorAr = null)
+                        }
+                        WorkInfo.State.CANCELLED -> {
+                            if (saved.status == "cancelled" || saved.status == "idle") {
+                                AppUpdateDownloadState()
+                            } else {
+                                saved.copy(status = "paused", speedBps = 0L)
+                            }
+                        }
+                        WorkInfo.State.FAILED -> {
+                            if (saved.status == "paused" || saved.status == "cancelled" || saved.status == "idle") {
+                                saved
+                            } else {
+                                saved.copy(status = "interrupted", speedBps = 0L)
+                            }
+                        }
+                        else -> saved
+                    }
+                    _state.update { it.copy(updateDownload = updated) }
+                }
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        updatePrefs.edit().putBoolean("auto_check_updates", enabled).apply()
+        _state.update { it.copy(autoCheckUpdates = enabled) }
+        if (enabled && _state.value.appUpdateInfo == null) {
+            checkForAppUpdates(silent = true)
+        }
+    }
+
+    private fun compareSemVer(remote: String, current: String): Int {
+        val r = remote.trim().removePrefix("v").removePrefix("V").split(".").map { it.filter { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+        val c = current.trim().removePrefix("v").removePrefix("V").split(".").map { it.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
+        val maxLen = maxOf(r.size, c.size)
+        for (i in 0 until maxLen) {
+            val rv = r.getOrElse(i) { 0 }
+            val cv = c.getOrElse(i) { 0 }
+            if (rv != cv) return rv.compareTo(cv)
+        }
+        return 0
+    }
+
+    fun checkForAppUpdates(silent: Boolean = false) {
+        if (_state.value.isCheckingUpdates) return
+        viewModelScope.launch {
+            _state.update { it.copy(isCheckingUpdates = true, appUpdateErrorAr = null) }
+            try {
+                val info = withContext(Dispatchers.IO) {
+                    val req = Request.Builder()
+                        .url("https://api.github.com/repos/Alssaedy50/TEL-DRIVE-BOT/releases/latest")
+                        .header("Accept", "application/vnd.github+json")
+                        .header("User-Agent", "Naqel-Android-Updater/1.0")
+                        .build()
+                    githubHttpClient.newCall(req).execute().use { res ->
+                        if (!res.isSuccessful) throw Exception("HTTP ${res.code}")
+                        val obj = JSONObject(res.body?.string().orEmpty())
+                        val tag = obj.optString("tag_name").trim()
+                        val ver = tag.removePrefix("v").removePrefix("V")
+                        val notes = obj.optString("body").trim()
+                        val pub = obj.optString("published_at").take(10)
+                        val assets = obj.optJSONArray("assets")
+                        var apkUrl = ""
+                        var apkName = "Naqel-$tag.apk"
+                        var apkSize = 0L
+                        var zipUrl = ""
+                        var zipName = "Naqel-$tag.zip"
+                        var zipSize = 0L
+                        if (assets != null) {
+                            for (i in 0 until assets.length()) {
+                                val a = assets.getJSONObject(i)
+                                val name = a.optString("name")
+                                val dlUrl = a.optString("browser_download_url")
+                                val sz = a.optLong("size", 0L)
+                                when {
+                                    name.endsWith(".apk", ignoreCase = true) -> {
+                                        apkUrl = dlUrl; apkName = name; apkSize = sz
+                                    }
+                                    name.endsWith(".zip", ignoreCase = true) -> {
+                                        zipUrl = dlUrl; zipName = name; zipSize = sz
+                                    }
+                                }
+                            }
+                        }
+                        if (zipUrl.isBlank()) {
+                            zipUrl = obj.optString("zipball_url")
+                            zipName = "Naqel-$tag-source.zip"
+                        }
+                        AppUpdateInfo(
+                            tagName = tag,
+                            versionName = ver,
+                            releaseNotes = notes,
+                            publishedAt = pub,
+                            apkUrl = apkUrl,
+                            apkName = apkName,
+                            apkSizeBytes = apkSize,
+                            zipUrl = zipUrl,
+                            zipName = zipName,
+                            zipSizeBytes = zipSize,
+                            hasNewerVersion = compareSemVer(ver, BuildConfig.VERSION_NAME) > 0
+                        )
+                    }
+                }
+                updatePrefs.edit().putLong("last_update_check_at", System.currentTimeMillis()).apply()
+                _state.update {
+                    it.copy(
+                        isCheckingUpdates = false,
+                        appUpdateInfo = info,
+                        appUpdateErrorAr = null,
+                        messageAr = if (!silent) {
+                            if (info.hasNewerVersion) "يتوفر تحديث جديد: ${info.tagName}" else "تطبيق ناقل محدّث إلى أحدث إصدار (v${BuildConfig.VERSION_NAME})."
+                        } else if (info.hasNewerVersion) {
+                            "يتوفر تحديث جديد لتطبيق ناقل (${info.tagName}) في الإعدادات."
+                        } else {
+                            it.messageAr
+                        }
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isCheckingUpdates = false,
+                        appUpdateErrorAr = if (!silent) "تعذّر فحص تحديثات GitHub حالياً، تحقق من اتصال الإنترنت." else null
+                    )
+                }
+            }
+        }
+    }
+
+    fun startUpdateDownload(format: String) {
+        val info = _state.value.appUpdateInfo ?: return
+        val isZip = format.equals("zip", ignoreCase = true)
+        val url = if (isZip) info.zipUrl else info.apkUrl
+        val fileName = if (isZip) info.zipName else info.apkName
+        val expectedSize = if (isZip) info.zipSizeBytes else info.apkSizeBytes
+        if (url.isBlank()) {
+            _state.update { it.copy(messageAr = "رابط ملف التحديث غير متوفر لهذا الإصدار.") }
+            return
+        }
+        enqueueUpdateWorker(url, fileName, if (isZip) "zip" else "apk", info.tagName, expectedSize)
+    }
+
+    fun resumeUpdateDownload() {
+        val dl = _state.value.updateDownload
+        if (dl.url.isBlank() || dl.fileName.isBlank()) return
+        enqueueUpdateWorker(dl.url, dl.fileName, dl.format, dl.versionTag, dl.totalBytes)
+    }
+
+    private fun enqueueUpdateWorker(
+        url: String,
+        fileName: String,
+        format: String,
+        versionTag: String,
+        expectedBytes: Long
+    ) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val data = Data.Builder()
+            .putString(UpdateDownloadWorker.KEY_URL, url)
+            .putString(UpdateDownloadWorker.KEY_FILE_NAME, fileName)
+            .putString(UpdateDownloadWorker.KEY_FORMAT, format)
+            .putString(UpdateDownloadWorker.KEY_VERSION, versionTag)
+            .putLong(UpdateDownloadWorker.KEY_EXPECTED_BYTES, expectedBytes)
+            .build()
+        val request = OneTimeWorkRequestBuilder<UpdateDownloadWorker>()
+            .setConstraints(constraints)
+            .setInputData(data)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+            .build()
+
+        updatePrefs.edit()
+            .putString("dl_status", "downloading")
+            .putString("dl_url", url)
+            .putString("dl_file_name", fileName)
+            .putString("dl_format", format)
+            .putString("dl_version", versionTag)
+            .putLong("dl_total", expectedBytes)
+            .putString("dl_error", "")
+            .apply()
+
+        workManager.enqueueUniqueWork(
+            UpdateDownloadWorker.UNIQUE_WORK_NAME,
+            ExistingWorkPolicy.REPLACE,
+            request
+        )
+        _state.update {
+            it.copy(
+                updateDownload = it.updateDownload.copy(
+                    status = "downloading",
+                    url = url,
+                    fileName = fileName,
+                    format = format,
+                    versionTag = versionTag,
+                    totalBytes = expectedBytes,
+                    errorAr = null
+                ),
+                messageAr = "بدأ تحميل التحديث ($fileName) مع دعم الإكمال التلقائي."
+            )
+        }
+    }
+
+    fun pauseUpdateDownload() {
+        updatePrefs.edit().putString("dl_status", "paused").putLong("dl_speed", 0L).apply()
+        workManager.cancelUniqueWork(UpdateDownloadWorker.UNIQUE_WORK_NAME)
+        _state.update {
+            it.copy(
+                updateDownload = it.updateDownload.copy(status = "paused", speedBps = 0L),
+                messageAr = "تم إيقاف تحميل التحديث مؤقتاً، يمكنك الاستئناف من نفس النقطة."
+            )
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        val fileName = _state.value.updateDownload.fileName.ifBlank {
+            updatePrefs.getString("dl_file_name", "") ?: ""
+        }
+        updatePrefs.edit()
+            .putString("dl_status", "cancelled")
+            .putLong("dl_bytes", 0L)
+            .putLong("dl_total", 0L)
+            .putLong("dl_speed", 0L)
+            .putString("dl_saved_path", "")
+            .putString("dl_error", "")
+            .apply()
+        workManager.cancelUniqueWork(UpdateDownloadWorker.UNIQUE_WORK_NAME)
+        if (fileName.isNotBlank()) {
+            val updatesDir = File(
+                getApplication<Application>().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+                "updates"
+            )
+            File(updatesDir, "$fileName.part").delete()
+        }
+        _state.update {
+            it.copy(
+                updateDownload = AppUpdateDownloadState(),
+                messageAr = "تم إلغاء تحميل التحديث."
+            )
+        }
     }
 }

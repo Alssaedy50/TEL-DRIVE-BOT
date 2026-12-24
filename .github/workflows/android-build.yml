@@ -82,10 +82,11 @@ jobs:
         working-directory: android
         run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Prepare APK asset
+      - name: Prepare APK and ZIP assets
         run: |
           mkdir -p release-assets
           cp android/app/build/outputs/apk/release/app-release.apk "release-assets/Naqel-v${{ steps.appver.outputs.version_name }}.apk"
+          zip -j "release-assets/Naqel-v${{ steps.appver.outputs.version_name }}.zip" "release-assets/Naqel-v${{ steps.appver.outputs.version_name }}.apk"
           ls -lh release-assets/
 
       - name: Upload APK Artifact
@@ -101,7 +102,7 @@ jobs:
           name: ناقل (Naqel) v${{ steps.appver.outputs.version_name }}
           body: |
             إصدار **ناقل v${{ steps.appver.outputs.version_name }}** (رقم البناء ${{ steps.appver.outputs.version_code }}) موقّع بمفتاح دائم يدعم التحديث المباشر فوق النسخ السابقة.
-          files: release-assets/Naqel-v${{ steps.appver.outputs.version_name }}.apk
+          files: release-assets/*
           make_latest: "true"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
