@@ -724,7 +724,7 @@ private fun FormatOptionRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -733,20 +733,28 @@ private fun FormatOptionRow(
                     imageVector = if (option.isAudioOnly) Icons.Rounded.AudioFile else Icons.Rounded.VideoFile,
                     contentDescription = null,
                     tint = if (selected) BrandBlue else TextMuted,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
                 )
-                Spacer(Modifier.width(8.dp))
-                Column {
-                    Text(
-                        option.labelAr,
-                        fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) BrandBlue else TextPrimary
-                    )
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    option.labelAr,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) BrandBlue else TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(Modifier.width(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(5.dp),
+                    color = CardDark
+                ) {
                     Text(
                         option.ext.uppercase(),
-                        fontSize = 10.5.sp,
-                        color = TextMuted
+                        fontSize = 9.5.sp,
+                        color = TextMuted,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                     )
                 }
             }

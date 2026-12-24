@@ -682,6 +682,14 @@ function extractMetaTag(html, key) {
   return m ? decodeHtmlEntities(m[1]) : '';
 }
 
+function cleanSocialTitle(raw) {
+  let t = String(raw || '').trim();
+  // Strip Facebook/Instagram leading stats like "٥٠ ألف مشاهدة • ١٣٣ تفاعلاً | " or "60K views · 956 reactions | "
+  t = t.replace(/^[^|]{0,90}(?:views|reactions|likes|comments|مشاهدة|تفاعلاً|تفاعل|إعجاب)[^|]*\|\s*/i, '');
+  t = t.replace(/\s*\|\s*Facebook.*$/i, '').replace(/\s*-\s*Facebook.*$/i, '').trim();
+  return t;
+}
+
 
 async function decryptWithSaKey(payload, env) {
   const sa = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);
@@ -1160,7 +1168,7 @@ export default {
         const edgeBotReady = Boolean(await getBotToken(env).catch(() => ''));
         return jsonResp({
           ok: true,
-          ver: '1.2.18',
+          ver: '1.2.19',
           edgeBotReady,
           mode: 'github-actions-bridge',
           botUsername: (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim(),
@@ -1906,7 +1914,7 @@ export default {
                 const ogDesc = extractMetaTag(html, 'og:description');
                 const ogSite = extractMetaTag(html, 'og:site_name');
                 const titleTag = (html.match(/<title[^>]*>([^<]+)<\/title>/i) || [])[1] || '';
-                const bestTitle = (ogTitle || decodeHtmlEntities(titleTag) || '').replace(/\s*\|\s*Facebook.*$/i, '').replace(/\s*-\s*Facebook.*$/i, '').trim();
+                const bestTitle = cleanSocialTitle(ogTitle || decodeHtmlEntities(titleTag) || '');
                 if (bestTitle && bestTitle.toLowerCase() !== 'facebook' && bestTitle.toLowerCase() !== 'instagram' && bestTitle.toLowerCase() !== 'log in or sign up') {
                   title = bestTitle.slice(0, 120);
                 } else if (ogDesc) {

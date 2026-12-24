@@ -410,8 +410,12 @@ export async function downloadMediaToTemp(opts: {
     if (files.length === 0) {
       throw new Error('MEDIA_OUTPUT_NOT_FOUND');
     }
-    const fileName = files[0];
-    const filePath = path.join(tempDir, fileName);
+    const rawFileName = files[0];
+    const filePath = path.join(tempDir, rawFileName);
+    const cleanedName = rawFileName
+      .replace(/^[^|]{0,90}(?:views|reactions|likes|comments|مشاهدة|تفاعلاً|تفاعل|إعجاب)[^|]*[|｜]\s*/i, '')
+      .trim();
+    const fileName = cleanedName.length >= 5 ? cleanedName : rawFileName;
     const stat = fs.statSync(filePath);
     const isAudio = fileName.toLowerCase().endsWith('.m4a') || fileName.toLowerCase().endsWith('.mp3');
 

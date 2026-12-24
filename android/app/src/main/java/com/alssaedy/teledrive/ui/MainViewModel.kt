@@ -973,6 +973,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 authToken = token,
                                 userAgent = null
                             )
+                            // Remove intermediate cloud phone-handoff job so only ONE card appears in JobsScreen
+                            hiddenLocalJobIds.add(job.id)
+                            api.addHiddenJobId(job.id)
+                            cachedCloudJobs = cachedCloudJobs.filterNot { it.id == job.id }
+                            publishMergedJobs()
+                            viewModelScope.launch { runCatching { api.deleteJob(job.id) } }
                             _state.update { it.copy(messageAr = "بدأ حفظ ${job.fileName} على الهاتف.") }
                         }
                     }
