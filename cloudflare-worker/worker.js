@@ -1185,7 +1185,7 @@ export default {
         const edgeBotReady = Boolean(await getBotToken(env).catch(() => ''));
         return jsonResp({
           ok: true,
-          ver: '1.2.22',
+          ver: '1.2.24',
           edgeBotReady,
           mode: 'github-actions-bridge',
           botUsername: (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim(),
@@ -1543,7 +1543,7 @@ export default {
             defaultFolderName:
               String(body.defaultFolderName || '').trim() || 'ملفات تليجرام',
             defaultDestination: body.defaultDestination === 'telegram' ? 'telegram' : 'drive',
-            defaultQuality: ['best', '1080', '720', '480', '360', 'audio'].includes(
+            defaultQuality: ['best', '1080', '720', '480', '360', 'audio', 'audio_mp3', 'audio_low'].includes(
               body.defaultQuality
             )
               ? body.defaultQuality
@@ -1881,6 +1881,7 @@ export default {
           let title = `ملف من ${platformAr}`;
           let author = '';
           let durationSec = 0;
+          let exactBestBytes = 0;
           let isDirectFile = false;
           try {
             const oembedUrls = {
@@ -1932,11 +1933,17 @@ export default {
                 const reader = pageRes.body.getReader();
                 const decoder = new TextDecoder('utf-8', { fatal: false });
                 let html = '';
-                while (html.length < 65536) {
+                while (html.length < 196608) {
                   const { done, value } = await reader.read();
                   if (done) break;
                   html += decoder.decode(value, { stream: true });
-                  if (html.includes('</head>')) break;
+                  if (
+                    html.length > 48000 &&
+                    html.includes('</head>') &&
+                    (html.includes('playable_duration_in_ms') || html.includes('browser_native_') || html.includes('og:video'))
+                  ) {
+                    break;
+                  }
                 }
                 try { reader.cancel(); } catch {}
                 const ogTitle = extractMetaTag(html, 'og:title') || extractMetaTag(html, 'twitter:title');
@@ -1952,12 +1959,75 @@ export default {
                 if (ogSite && !author) author = ogSite.slice(0, 60);
                 const durMeta = Number(extractMetaTag(html, 'video:duration') || extractMetaTag(html, 'og:video:duration') || 0);
                 if (durMeta > 0) durationSec = durMeta;
+                if (durationSec <= 0) {
+                  const msMatch = html.match(/"(?:playable_duration_in_ms|duration_in_ms)"\s*:\s*(\d+)/i);
+                  if (msMatch && Number(msMatch[1]) > 0) durationSec = Math.round(Number(msMatch[1]) / 1000);
+                }
+                if (durationSec <= 0) {
+                  const secMatch = html.match(/"(?:length_in_second|video_duration|duration)"\s*:\s*(\d+(?:\.\d+)?)/i);
+                  if (secMatch && Number(secMatch[1]) > 0 && Number(secMatch[1]) < 86400) {
+                    durationSec = Math.round(Number(secMatch[1]));
+                  }
+                }
+                // Try to locate a direct media stream URL to probe exact Content-Length via HEAD
+                let probeVideoUrl =
+                  extractMetaTag(html, 'og:video:secure_url') ||
+                  extractMetaTag(html, 'og:video:url') ||
+                  extractMetaTag(html, 'og:video') ||
+                  '';
+                if (!probeVideoUrl) {
+                  const jsonUrlMatch = html.match(
+                    /"(?:browser_native_hd_url|playable_url_quality_hd|browser_native_sd_url|playable_url)"\s*:\s*"(https?:\\?\/\\?\/[^"]+)"/i
+                  );
+                  if (jsonUrlMatch) {
+                    probeVideoUrl = jsonUrlMatch[1].replace(/\\u0025/g, '%').replace(/\\\//g, '/').replace(/\\u0026/g, '&');
+                  }
+                }
+                if (probeVideoUrl && (probeVideoUrl.startsWith('http://') || probeVideoUrl.startsWith('https://'))) {
+                  try {
+                    const ctrl = new AbortController();
+                    const t = setTimeout(() => ctrl.abort(), 3200);
+                    const headRes = await fetch(probeVideoUrl, {
+                      method: 'HEAD',
+                      redirect: 'follow',
+                      signal: ctrl.signal,
+                      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+                    });
+                    clearTimeout(t);
+                    const headLen = Number(headRes.headers.get('content-length') || 0);
+                    if (headLen > 50000) {
+                      exactBestBytes = headLen;
+                    }
+                  } catch {
+                    // Non-fatal probe failure
+                  }
+                }
               }
             }
           } catch {
             // Fallback metadata
           }
+          const estByQuality = (q) => {
+            if (exactBestBytes > 0) {
+              if (q === 'best' || q === '1080') return exactBestBytes;
+              if (q === '720') return Math.round(exactBestBytes * 0.58);
+              if (q === '480') return Math.round(exactBestBytes * 0.34);
+              if (q === 'audio_mp3') return durationSec > 0 ? durationSec * 24000 : Math.max(120000, Math.round(exactBestBytes * 0.08));
+              if (q === 'audio') return durationSec > 0 ? durationSec * 16000 : Math.max(90000, Math.round(exactBestBytes * 0.06));
+              if (q === 'audio_low') return durationSec > 0 ? durationSec * 8000 : Math.max(50000, Math.round(exactBestBytes * 0.03));
+            }
+            if (durationSec > 0) {
+              const bps = { best: 320000, '1080': 320000, '720': 175000, '480': 95000, audio_mp3: 24000, audio: 16000, audio_low: 8000 }[q] || 150000;
+              return durationSec * bps;
+            }
+            return 0;
+          };
           const isAudioPlatform = platformAr === 'ساوند كلاود';
+          const audioFormats = [
+            { id: 'audio_mp3', labelAr: 'MP3 عالي', quality: 'audio_mp3', ext: 'mp3', estimatedBytes: estByQuality('audio_mp3'), isAudioOnly: true },
+            { id: 'audio', labelAr: 'M4A أصلي', quality: 'audio', ext: 'm4a', estimatedBytes: estByQuality('audio'), isAudioOnly: true },
+            { id: 'audio_low', labelAr: 'MP3 خفيف', quality: 'audio_low', ext: 'mp3', estimatedBytes: estByQuality('audio_low'), isAudioOnly: true },
+          ];
           return jsonResp({
             title,
             author,
@@ -1965,13 +2035,13 @@ export default {
             durationSec,
             isDirectFile,
             formats: isAudioPlatform
-              ? [{ id: 'audio', labelAr: 'صوت عالي الجودة (M4A)', quality: 'audio', ext: 'm4a', estimatedBytes: 0, isAudioOnly: true }]
+              ? audioFormats
               : [
-                  { id: 'best', labelAr: 'أفضل جودة متاحة (MP4)', quality: 'best', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
-                  { id: '1080', labelAr: 'فيديو 1080p (MP4)', quality: '1080', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
-                  { id: '720', labelAr: 'فيديو 720p (MP4)', quality: '720', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
-                  { id: '480', labelAr: 'فيديو 480p (MP4)', quality: '480', ext: 'mp4', estimatedBytes: 0, isAudioOnly: false },
-                  { id: 'audio', labelAr: 'صوت فقط (M4A)', quality: 'audio', ext: 'm4a', estimatedBytes: 0, isAudioOnly: true },
+                  { id: 'best', labelAr: 'أفضل جودة', quality: 'best', ext: 'mp4', estimatedBytes: estByQuality('best'), isAudioOnly: false },
+                  { id: '1080', labelAr: '1080p', quality: '1080', ext: 'mp4', estimatedBytes: estByQuality('1080'), isAudioOnly: false },
+                  { id: '720', labelAr: '720p', quality: '720', ext: 'mp4', estimatedBytes: estByQuality('720'), isAudioOnly: false },
+                  { id: '480', labelAr: '480p', quality: '480', ext: 'mp4', estimatedBytes: estByQuality('480'), isAudioOnly: false },
+                  ...audioFormats,
                 ],
           });
         }
@@ -2074,7 +2144,7 @@ export default {
           }
 
           const now = Date.now();
-          const quality = ['best', '1080', '720', '480', '360', 'audio'].includes(body.quality)
+          const quality = ['best', '1080', '720', '480', '360', 'audio', 'audio_mp3', 'audio_low'].includes(body.quality)
             ? body.quality
             : user.settings.defaultQuality;
 
@@ -2094,7 +2164,7 @@ export default {
           }
 
           const jobId = `job_${now}_${randomHex(4)}`;
-          const isAudio = quality === 'audio';
+          const isAudio = quality === 'audio' || quality === 'audio_mp3' || quality === 'audio_low';
           const rawTitle = String(body.title || 'ملف وسائط').trim().replace(/[\\/:*?"<>|]/g, '_');
           const fileName = rawTitle.endsWith(isAudio ? '.mp3' : '.mp4')
             ? rawTitle
@@ -2148,10 +2218,10 @@ export default {
           if (destination === 'telegram' && !user.telegramChatId) {
             return jsonResp({ errorAr: 'يرجى ربط حساب تليجرام من الإعدادات أولاً.' }, 400);
           }
-          const quality = ['best', '1080', '720', '480', '360', 'audio'].includes(body.quality)
+          const quality = ['best', '1080', '720', '480', '360', 'audio', 'audio_mp3', 'audio_low'].includes(body.quality)
             ? body.quality
             : user.settings.defaultQuality;
-          const isAudio = quality === 'audio';
+          const isAudio = quality === 'audio' || quality === 'audio_mp3' || quality === 'audio_low';
           const folderId = body.folderId || user.settings.defaultFolderId || null;
           const folderName = body.folderName || user.settings.defaultFolderName || 'درايف';
           const explicitFolder = Boolean(body.folderId);
@@ -2177,7 +2247,7 @@ export default {
             }
             activeKeys.add(key);
             const rawTitle = String(it.title || `فيديو ${idx + 1}`).trim().replace(/[\/:*?"<>|]/g, '_');
-            const ext = isAudio ? '.m4a' : '.mp4';
+            const ext = quality === 'audio' ? '.m4a' : isAudio ? '.mp3' : '.mp4';
             const fileName = rawTitle.endsWith(ext) ? rawTitle : `${rawTitle}${ext}`;
             const jobId = `job_${now + idx}_${randomHex(4)}`;
             const estBytes = Number(it.estimatedBytes || 0);
@@ -2189,7 +2259,7 @@ export default {
               lane: 'light',
               status: 'queued',
               fileName,
-              mimeType: isAudio ? 'audio/mp4' : 'video/mp4',
+              mimeType: quality === 'audio' ? 'audio/mp4' : isAudio ? 'audio/mpeg' : 'video/mp4',
               totalBytes: estBytes > 0 ? estBytes : 0,
               bytesTransferred: 0,
               speedBps: 0,

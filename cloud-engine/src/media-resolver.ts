@@ -115,7 +115,7 @@ async function downloadViaCloudFallback(opts: {
   const videoId = extractYoutubeVideoId(opts.url);
   if (!videoId) return null;
 
-  const isAudio = opts.quality === 'audio';
+  const isAudio = opts.quality === 'audio' || opts.quality === 'audio_mp3' || opts.quality === 'audio_low';
   const maxHeight = opts.quality === 'best' ? 1080 : Number(opts.quality) || 720;
 
   const pipedInstances = [
@@ -306,7 +306,11 @@ export async function downloadMediaToTemp(opts: {
       );
       a.push('--add-header', 'Accept-Language:ar,en-US;q=0.9,en;q=0.8');
     }
-    if (opts.quality === 'audio') {
+    if (opts.quality === 'audio_mp3') {
+      a.push('-f', 'bestaudio/best', '--extract-audio', '--audio-format', 'mp3', '--audio-quality', '192K');
+    } else if (opts.quality === 'audio_low') {
+      a.push('-f', 'worstaudio/bestaudio/best', '--extract-audio', '--audio-format', 'mp3', '--audio-quality', '64K');
+    } else if (opts.quality === 'audio') {
       a.push('-f', 'bestaudio[ext=m4a]/bestaudio/best', '--extract-audio', '--audio-format', 'm4a');
     } else if (relaxedFormat) {
       a.push('-f', 'bestvideo+bestaudio/best', '--merge-output-format', 'mp4');

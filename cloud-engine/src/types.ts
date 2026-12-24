@@ -1,7 +1,7 @@
 export type JobDestination = 'drive' | 'telegram';
 export type JobSource = 'telegram_file' | 'media_url' | 'drive_file';
 export type JobStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
-export type MediaQuality = 'best' | '1080' | '720' | '480' | '360' | 'audio';
+export type MediaQuality = 'best' | '1080' | '720' | '480' | '360' | 'audio' | 'audio_mp3' | 'audio_low';
 
 export interface UserSettings {
   defaultFolderId: string | null;

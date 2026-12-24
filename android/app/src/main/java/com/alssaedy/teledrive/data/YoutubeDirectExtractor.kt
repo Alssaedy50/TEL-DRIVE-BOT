@@ -157,7 +157,9 @@ class YoutubeDirectExtractor {
                 MediaFormatOption("720", "720p", "720", "mp4", estimateMediaBytes(totalDur, "720"), false),
                 MediaFormatOption("480", "480p", "480", "mp4", estimateMediaBytes(totalDur, "480"), false),
                 MediaFormatOption("360", "360p", "360", "mp4", estimateMediaBytes(totalDur, "360"), false),
-                MediaFormatOption("audio", "صوت فقط", "audio", "m4a", estimateMediaBytes(totalDur, "audio"), true)
+                MediaFormatOption("audio_mp3", "MP3 عالي", "audio_mp3", "mp3", estimateMediaBytes(totalDur, "audio_mp3"), true),
+                MediaFormatOption("audio", "M4A أصلي", "audio", "m4a", estimateMediaBytes(totalDur, "audio"), true),
+                MediaFormatOption("audio_low", "MP3 خفيف", "audio_low", "mp3", estimateMediaBytes(totalDur, "audio_low"), true)
             )
             MediaInspectResult(
                 title = title,
@@ -304,7 +306,7 @@ class YoutubeDirectExtractor {
             val durationSec = extractor.length.coerceAtLeast(0L).toInt()
             val cleanTitle = rawTitle.replace(Regex("[^\\p{L}\\p{N}\\s._-]"), "").trim().take(70).ifBlank { "youtube_$videoId" }
 
-            if (quality == "audio") {
+            if (quality == "audio" || quality == "audio_mp3" || quality == "audio_low") {
                 val bestAudio = extractor.audioStreams.orEmpty()
                     .filter { it.isUrl && !it.content.isNullOrBlank() }
                     .sortedWith(
@@ -607,7 +609,9 @@ class YoutubeDirectExtractor {
 
         if (bestAudioBitrate >= 0) {
             options.add(
-                MediaFormatOption("audio", "صوت فقط (M4A)", "audio", "m4a", bestAudioBytes, true)
+                MediaFormatOption("audio_mp3", "MP3 عالي", "audio_mp3", "mp3", if (bestAudioBytes > 0L) (bestAudioBytes * 3L) / 2L else 0L, true),
+                MediaFormatOption("audio", "M4A أصلي", "audio", "m4a", bestAudioBytes, true),
+                MediaFormatOption("audio_low", "MP3 خفيف", "audio_low", "mp3", if (bestAudioBytes > 0L) bestAudioBytes / 2L else 0L, true)
             )
         }
 
@@ -637,7 +641,7 @@ class YoutubeDirectExtractor {
         val cleanTitle = rawTitle.replace(Regex("[^\\p{L}\\p{N}\\s._-]"), "").trim().take(70).ifBlank { "youtube_$videoId" }
         val sd = player.optJSONObject("streamingData") ?: return@withContext null
 
-        if (quality == "audio") {
+        if (quality == "audio" || quality == "audio_mp3" || quality == "audio_low") {
             val adaptiveArr = sd.optJSONArray("adaptiveFormats") ?: JSONArray()
             var bestUrl = ""
             var bestBitrate = -1

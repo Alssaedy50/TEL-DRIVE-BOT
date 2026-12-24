@@ -732,36 +732,83 @@ fun HomeScreen(
                         Spacer(Modifier.height(12.dp))
                         HorizontalDivider(color = CardBorder)
                         Spacer(Modifier.height(10.dp))
-                        Text(
-                            if (inspected.isDirectFile) "تفاصيل الملف" else "الصيغ والدقة المتاحة",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
                         val selectedDur = if (inspected.isPlaylist) {
                             inspected.playlistItems.filter { it.url in state.selectedPlaylistUrls }.sumOf { it.durationSec }
                         } else inspected.durationSec
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            inspected.formats.chunked(2).forEach { pair ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    pair.forEach { fmt ->
-                                        val dynBytes = if (inspected.isPlaylist) {
-                                            com.alssaedy.teledrive.data.estimateMediaBytes(selectedDur, fmt.quality)
-                                        } else {
-                                            fmt.estimatedBytes
+                        val videoFormats = inspected.formats.filter { !it.isAudioOnly }
+                        val audioFormats = inspected.formats.filter { it.isAudioOnly }
+
+                        if (videoFormats.isNotEmpty()) {
+                            Text(
+                                if (inspected.isDirectFile) "تفاصيل الملف" else "جودة الفيديو",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(bottom = 6.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                videoFormats.chunked(2).forEach { pair ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        pair.forEach { fmt ->
+                                            val dynBytes = when {
+                                                inspected.isPlaylist -> com.alssaedy.teledrive.data.estimateMediaBytes(selectedDur, fmt.quality)
+                                                fmt.estimatedBytes > 0L -> fmt.estimatedBytes
+                                                selectedDur > 0 -> com.alssaedy.teledrive.data.estimateMediaBytes(selectedDur, fmt.quality)
+                                                else -> 0L
+                                            }
+                                            val cleanLabel = fmt.labelAr
+                                                .replace("أفضل جودة متاحة", "أفضل جودة")
+                                                .replace(" (MP4)", "")
+                                                .replace("فيديو ", "")
+                                            val displayOpt = fmt.copy(labelAr = cleanLabel, estimatedBytes = dynBytes)
+                                            FormatOptionTile(
+                                                option = displayOpt,
+                                                isEstimate = inspected.isPlaylist || (fmt.estimatedBytes <= 0L && dynBytes > 0L),
+                                                selected = state.selectedQuality == fmt.quality,
+                                                onClick = { onQualityChange(fmt.quality) },
+                                                modifier = Modifier.weight(1f)
+                                            )
                                         }
-                                        val displayOpt = if (dynBytes != fmt.estimatedBytes) fmt.copy(estimatedBytes = dynBytes) else fmt
-                                        FormatOptionTile(
-                                            option = displayOpt,
-                                            isEstimate = inspected.isPlaylist,
-                                            selected = state.selectedQuality == fmt.quality,
-                                            onClick = { onQualityChange(fmt.quality) },
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                                     }
-                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+
+                        if (audioFormats.isNotEmpty()) {
+                            if (videoFormats.isNotEmpty()) Spacer(Modifier.height(10.dp))
+                            Text(
+                                "صيغ الصوت",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(bottom = 6.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                audioFormats.chunked(2).forEach { pair ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        pair.forEach { fmt ->
+                                            val dynBytes = when {
+                                                inspected.isPlaylist -> com.alssaedy.teledrive.data.estimateMediaBytes(selectedDur, fmt.quality)
+                                                fmt.estimatedBytes > 0L -> fmt.estimatedBytes
+                                                selectedDur > 0 -> com.alssaedy.teledrive.data.estimateMediaBytes(selectedDur, fmt.quality)
+                                                else -> 0L
+                                            }
+                                            val displayOpt = if (dynBytes != fmt.estimatedBytes) fmt.copy(estimatedBytes = dynBytes) else fmt
+                                            FormatOptionTile(
+                                                option = displayOpt,
+                                                isEstimate = inspected.isPlaylist || (fmt.estimatedBytes <= 0L && dynBytes > 0L),
+                                                selected = state.selectedQuality == fmt.quality,
+                                                onClick = { onQualityChange(fmt.quality) },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
