@@ -2894,41 +2894,78 @@ fun SettingsScreen(
             val ctx = LocalContext.current
             val upd = state.appUpdateInfo
             val dl = state.updateDownload
+            val currentVerTag = "v${BuildConfig.VERSION_NAME}"
+            val showDownloadBox = dl.status != "idle" &&
+                dl.status != "cancelled" &&
+                !(dl.status == "completed" && dl.versionTag.equals(currentVerTag, ignoreCase = true))
+
             RefinedCard {
+                // Header row: clean spacing, no crowding or truncated button text
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Rounded.SystemUpdate,
-                            contentDescription = null,
-                            tint = BrandBlue,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Column {
-                            Text("تحديثات التطبيق (GitHub)", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(BrandBlue.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                tint = BrandBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "الإصدار الحالي: v${BuildConfig.VERSION_NAME}",
+                                "تحديثات التطبيق",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "الإصدار الحالي $currentVerTag • GitHub",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
+                    Spacer(Modifier.width(8.dp))
                     OutlinedButton(
                         onClick = onCheckUpdatesNow,
                         enabled = !state.isCheckingUpdates,
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.45f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         modifier = Modifier.height(34.dp)
                     ) {
                         if (state.isCheckingUpdates) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = BrandBlue)
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = BrandBlue
+                            )
                             Spacer(Modifier.width(6.dp))
                         }
-                        Text("فحص الآن", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            "فحص الآن",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandBlue,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
 
@@ -2944,6 +2981,7 @@ fun SettingsScreen(
                         color = TextSecondary,
                         modifier = Modifier.weight(1f)
                     )
+                    Spacer(Modifier.width(8.dp))
                     Switch(
                         checked = state.autoCheckUpdates,
                         onCheckedChange = onToggleAutoCheckUpdates
@@ -2956,29 +2994,31 @@ fun SettingsScreen(
                 }
 
                 if (upd != null) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (upd.hasNewerVersion) StatusGreen.copy(alpha = 0.12f) else SurfaceDark,
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (upd.hasNewerVersion) StatusGreen.copy(alpha = 0.10f) else SurfaceDark,
                         border = BorderStroke(
                             1.dp,
                             if (upd.hasNewerVersion) StatusGreen.copy(alpha = 0.35f) else CardBorder
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
+                        Column(modifier = Modifier.padding(12.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    if (upd.hasNewerVersion) "يتوفر تحديث جديد: ${upd.tagName}" else "أنت على أحدث إصدار (${upd.tagName})",
+                                    if (upd.hasNewerVersion) "يتوفر إصدار جديد ${upd.tagName}" else "أنت على أحدث إصدار (${upd.tagName})",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = if (upd.hasNewerVersion) StatusGreen else TextPrimary,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 if (upd.publishedAt.isNotBlank()) {
+                                    Spacer(Modifier.width(8.dp))
                                     Text(upd.publishedAt, style = MaterialTheme.typography.labelSmall, color = TextMuted)
                                 }
                             }
@@ -2992,48 +3032,76 @@ fun SettingsScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(12.dp))
+                            // Two-line spacious download tiles showing FULL real file sizes with zero truncation
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (upd.apkUrl.isNotBlank()) {
-                                    Button(
-                                        onClick = { onDownloadUpdate("apk") },
-                                        enabled = dl.status != "downloading",
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.Black),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                        modifier = Modifier.weight(1f)
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (dl.status != "downloading") BrandBlue else BrandBlue.copy(alpha = 0.45f),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(enabled = dl.status != "downloading") { onDownloadUpdate("apk") }
                                     ) {
-                                        val sz = if (upd.apkSizeBytes > 0L) " (${formatBytesAr(upd.apkSizeBytes)})" else ""
-                                        Text(
-                                            "تحميل APK$sz",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                "تحميل APK",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color.Black,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                            if (upd.apkSizeBytes > 0L) {
+                                                Spacer(Modifier.height(2.dp))
+                                                Text(
+                                                    formatBytesAr(upd.apkSizeBytes),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.Black.copy(alpha = 0.78f),
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 if (upd.zipUrl.isNotBlank()) {
-                                    OutlinedButton(
-                                        onClick = { onDownloadUpdate("zip") },
-                                        enabled = dl.status != "downloading",
-                                        shape = RoundedCornerShape(10.dp),
-                                        border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.5f)),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                        modifier = Modifier.weight(1f)
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = BrandBlue.copy(alpha = 0.08f),
+                                        border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.45f)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(enabled = dl.status != "downloading") { onDownloadUpdate("zip") }
                                     ) {
-                                        val sz = if (upd.zipSizeBytes > 0L) " (${formatBytesAr(upd.zipSizeBytes)})" else ""
-                                        Text(
-                                            "تحميل ZIP$sz",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = BrandBlue,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                "تحميل ZIP",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = BrandBlue,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                            if (upd.zipSizeBytes > 0L) {
+                                                Spacer(Modifier.height(2.dp))
+                                                Text(
+                                                    formatBytesAr(upd.zipSizeBytes),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TextSecondary,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -3041,15 +3109,15 @@ fun SettingsScreen(
                     }
                 }
 
-                if (dl.status != "idle" && dl.status != "cancelled") {
+                if (showDownloadBox) {
                     Spacer(Modifier.height(10.dp))
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = SurfaceDark,
                         border = BorderStroke(1.dp, CardBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
+                        Column(modifier = Modifier.padding(12.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
