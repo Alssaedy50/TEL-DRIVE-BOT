@@ -1185,7 +1185,7 @@ export default {
         const edgeBotReady = Boolean(await getBotToken(env).catch(() => ''));
         return jsonResp({
           ok: true,
-          ver: '1.2.25',
+          ver: '1.2.26',
           edgeBotReady,
           mode: 'github-actions-bridge',
           botUsername: (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim(),
@@ -2371,6 +2371,31 @@ export default {
             );
           }
           return jsonResp({ ok: true });
+        }
+
+        // POST /api/jobs/:jobId/cleanup-phone-temp (deletes temporary Drive bridge file + job doc ONLY after phone download succeeds)
+        const cleanupMatch = path.match(/^\/api\/jobs\/([^/]+)\/cleanup-phone-temp$/);
+        if (request.method === 'POST' && cleanupMatch) {
+          const jobId = decodeURIComponent(cleanupMatch[1]);
+          const job = await fsGet(env, `jobs/${jobId}`);
+          if (!job || job.uid !== user.uid || job.destination !== 'phone') {
+            return jsonResp({ ok: true, skipped: true });
+          }
+          let driveDeleted = false;
+          if (job.driveFileId && user.driveLinked) {
+            try {
+              const accessToken = await getValidDriveAccessToken(user, env);
+              const delRes = await fetch(
+                `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(job.driveFileId)}`,
+                { method: 'DELETE', headers: { Authorization: `Bearer ${accessToken}` } }
+              );
+              driveDeleted = delRes.ok || delRes.status === 404;
+            } catch {
+              driveDeleted = false;
+            }
+          }
+          await fsDelete(env, `jobs/${jobId}`).catch(() => {});
+          return jsonResp({ ok: true, driveDeleted });
         }
 
         // DELETE /api/jobs/:jobId

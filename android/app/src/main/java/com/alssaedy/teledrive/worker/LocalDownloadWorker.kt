@@ -151,6 +151,7 @@ class LocalDownloadWorker(
                     .putLong(KEY_PROG_BYTES, finalSize)
                     .putLong(KEY_PROG_TOTAL, finalSize)
                     .putInt(KEY_PROG_PERCENT, 100)
+                    .putString(KEY_CLEANUP_CLOUD_JOB_ID, inputData.getString(KEY_CLEANUP_CLOUD_JOB_ID).orEmpty())
                     .build()
             )
         } catch (err: Exception) {
@@ -553,6 +554,7 @@ class LocalDownloadWorker(
         const val KEY_AUTH_TOKEN = "auth_token"
         const val KEY_USER_AGENT = "user_agent"
         const val KEY_TOTAL_BYTES = "total_bytes"
+        const val KEY_CLEANUP_CLOUD_JOB_ID = "cleanup_cloud_job_id"
         const val KEY_PROG_BYTES = "prog_bytes"
         const val KEY_PROG_TOTAL = "prog_total"
         const val KEY_PROG_SPEED = "prog_speed"

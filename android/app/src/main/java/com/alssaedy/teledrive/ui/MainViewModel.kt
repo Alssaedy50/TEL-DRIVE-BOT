@@ -100,6 +100,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var autoInspectJob: Job? = null
     private val autoDownloadedPhoneJobs = api.getAutoDownloadedJobIds()
     private val hiddenLocalJobIds = api.getHiddenJobIds().toMutableSet()
+    private val cleanedUpPhoneCloudJobs = mutableSetOf<String>()
     private val localJobMeta = api.getLocalJobMeta() // persisted workId -> (fileName, createdAt)
 
     private var cachedCloudJobs: List<TransferJob> = emptyList()
@@ -147,6 +148,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val meta = localJobMeta[idStr]
                         val prog = info.progress
                         val out = info.outputData
+                        if (info.state == WorkInfo.State.SUCCEEDED) {
+                            val cleanupId = out.getString(LocalDownloadWorker.KEY_CLEANUP_CLOUD_JOB_ID).orEmpty()
+                            if (cleanupId.isNotBlank() && cleanedUpPhoneCloudJobs.add(cleanupId)) {
+                                viewModelScope.launch { runCatching { api.cleanupPhoneTempJob(cleanupId) } }
+                            }
+                        }
                         val name = prog.getString(LocalDownloadWorker.KEY_FILE_NAME)
                             ?.takeIf { it.isNotBlank() }
                             ?: out.getString(LocalDownloadWorker.KEY_FILE_NAME)?.takeIf { it.isNotBlank() }
@@ -655,7 +662,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         authToken: String?,
         userAgent: String?,
         audioUrl: String? = null,
-        fallbackUrl: String? = null
+        fallbackUrl: String? = null,
+        cleanupCloudJobId: String? = null
     ) {
         val cleanName = title.replace(Regex("[^\\p{L}\\p{N}\\s._-]"), "").trim().ifBlank { "media" }
         val finalName = if (cleanName.contains('.')) cleanName else "$cleanName.$extHint"
@@ -666,6 +674,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .putLong(LocalDownloadWorker.KEY_TOTAL_BYTES, expectedBytes)
         if (!authToken.isNullOrBlank()) {
             builder.putString(LocalDownloadWorker.KEY_AUTH_TOKEN, authToken)
+        }
+        if (!cleanupCloudJobId.isNullOrBlank()) {
+            builder.putString(LocalDownloadWorker.KEY_CLEANUP_CLOUD_JOB_ID, cleanupCloudJobId)
         }
         if (!userAgent.isNullOrBlank()) {
             builder.putString(LocalDownloadWorker.KEY_USER_AGENT, userAgent)
@@ -1164,7 +1175,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 },
                                 expectedBytes = job.totalBytes,
                                 authToken = token,
-                                userAgent = null
+                                userAgent = null,
+                                cleanupCloudJobId = job.id
                             )
                             // Hide intermediate cloud phone-handoff card locally (keep Firestore doc alive so LocalDownloadWorker can stream & resume without HTTP 404)
                             hiddenLocalJobIds.add(job.id)

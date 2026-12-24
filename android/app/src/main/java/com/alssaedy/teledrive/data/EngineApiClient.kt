@@ -376,6 +376,10 @@ class EngineApiClient(context: Context? = null) {
         requestJson("POST", "/api/jobs/$jobId/action", JSONObject().put("action", action))
     }
 
+    suspend fun cleanupPhoneTempJob(jobId: String) {
+        requestJson("POST", "/api/jobs/$jobId/cleanup-phone-temp", JSONObject())
+    }
+
     suspend fun deleteJob(jobId: String) {
         requestJson("DELETE", "/api/jobs/$jobId")
     }
