@@ -608,10 +608,12 @@ class YoutubeDirectExtractor {
         options.sortByDescending { qualityOrder[it.quality] ?: 0 }
 
         if (bestAudioBitrate >= 0) {
-            options.add(
-                MediaFormatOption("audio_mp3", "MP3 عالي", "audio_mp3", "mp3", if (bestAudioBytes > 0L) (bestAudioBytes * 3L) / 2L else 0L, true),
-                MediaFormatOption("audio", "M4A أصلي", "audio", "m4a", bestAudioBytes, true),
-                MediaFormatOption("audio_low", "MP3 خفيف", "audio_low", "mp3", if (bestAudioBytes > 0L) bestAudioBytes / 2L else 0L, true)
+            options.addAll(
+                listOf(
+                    MediaFormatOption("audio_mp3", "MP3 عالي", "audio_mp3", "mp3", if (bestAudioBytes > 0L) (bestAudioBytes * 3L) / 2L else 0L, true),
+                    MediaFormatOption("audio", "M4A أصلي", "audio", "m4a", bestAudioBytes, true),
+                    MediaFormatOption("audio_low", "MP3 خفيف", "audio_low", "mp3", if (bestAudioBytes > 0L) bestAudioBytes / 2L else 0L, true)
+                )
             )
         }
 
