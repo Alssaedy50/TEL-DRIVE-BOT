@@ -447,6 +447,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return@launch
         }
 
+        // 2.5 On-device Facebook inspection (uses residential IP to extract real stream Content-Length & duration)
+        if (com.alssaedy.teledrive.data.SocialMediaInspector.isFacebookUrl(url)) {
+            val fbRes = runCatching { com.alssaedy.teledrive.data.SocialMediaInspector.inspectFacebook(url) }.getOrNull()
+            if (fbRes != null) {
+                val defaultQ = fbRes.formats.firstOrNull { it.quality == _state.value.selectedQuality }?.quality
+                    ?: fbRes.formats.firstOrNull()?.quality
+                    ?: "best"
+                _state.update { it.copy(isInspecting = false, inspectResult = fbRes, selectedQuality = defaultQ) }
+                return@launch
+            }
+        }
+
         // 3. Fallback to cloud gateway inspection
         runCatching { api.inspectMedia(url) }
             .onSuccess { res ->

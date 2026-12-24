@@ -1185,7 +1185,7 @@ export default {
         const edgeBotReady = Boolean(await getBotToken(env).catch(() => ''));
         return jsonResp({
           ok: true,
-          ver: '1.2.26',
+          ver: '1.2.28',
           edgeBotReady,
           mode: 'github-actions-bridge',
           botUsername: (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim(),
@@ -2025,7 +2025,7 @@ export default {
                       const r2 = deskRes.body.getReader();
                       const d2 = new TextDecoder('utf-8', { fatal: false });
                       let h2 = '';
-                      while (h2.length < 350000) {
+                      while (h2.length < 950000) {
                         const { done, value } = await r2.read();
                         if (done) break;
                         h2 += d2.decode(value, { stream: true });
