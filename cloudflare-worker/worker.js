@@ -1185,7 +1185,7 @@ export default {
         const edgeBotReady = Boolean(await getBotToken(env).catch(() => ''));
         return jsonResp({
           ok: true,
-          ver: '1.2.24',
+          ver: '1.2.25',
           edgeBotReady,
           mode: 'github-actions-bridge',
           botUsername: (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim(),
@@ -2000,6 +2000,62 @@ export default {
                     }
                   } catch {
                     // Non-fatal probe failure
+                  }
+                }
+                // Secondary Desktop Chrome fetch for Facebook/Instagram/TikTok when crawler HTML omitted stream URLs & duration
+                if (exactBestBytes === 0 && durationSec === 0 && (platformAr === 'فيسبوك' || platformAr === 'إنستغرام' || platformAr === 'تيك توك')) {
+                  try {
+                    const ctrl2 = new AbortController();
+                    const t2 = setTimeout(() => ctrl2.abort(), 4500);
+                    const deskRes = await fetch(pageRes.url || mediaUrl, {
+                      method: 'GET',
+                      redirect: 'follow',
+                      signal: ctrl2.signal,
+                      headers: {
+                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+                        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                        'Accept-Language': 'en-US,en;q=0.9',
+                        'Sec-Fetch-Dest': 'document',
+                        'Sec-Fetch-Mode': 'navigate',
+                        'Sec-Fetch-Site': 'none',
+                      },
+                    });
+                    clearTimeout(t2);
+                    if (deskRes.ok && deskRes.body) {
+                      const r2 = deskRes.body.getReader();
+                      const d2 = new TextDecoder('utf-8', { fatal: false });
+                      let h2 = '';
+                      while (h2.length < 350000) {
+                        const { done, value } = await r2.read();
+                        if (done) break;
+                        h2 += d2.decode(value, { stream: true });
+                        if (h2.includes('browser_native_hd_url') || h2.includes('browser_native_sd_url') || h2.includes('playable_duration_in_ms')) {
+                          if (h2.length > 60000) break;
+                        }
+                      }
+                      try { r2.cancel(); } catch {}
+                      const ms2 = h2.match(/"(?:playable_duration_in_ms|duration_in_ms)"\s*:\s*(\d+)/i);
+                      if (ms2 && Number(ms2[1]) > 0) durationSec = Math.round(Number(ms2[1]) / 1000);
+                      const u2 = h2.match(
+                        /"(?:browser_native_hd_url|playable_url_quality_hd|browser_native_sd_url|playable_url)"\s*:\s*"(https?:\\?\/\\?\/[^"]+)"/i
+                      );
+                      if (u2) {
+                        const directStream = u2[1].replace(/\\u0025/g, '%').replace(/\\\//g, '/').replace(/\\u0026/g, '&');
+                        const ctrl3 = new AbortController();
+                        const t3 = setTimeout(() => ctrl3.abort(), 3000);
+                        const hRes2 = await fetch(directStream, {
+                          method: 'HEAD',
+                          redirect: 'follow',
+                          signal: ctrl3.signal,
+                          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+                        });
+                        clearTimeout(t3);
+                        const len2 = Number(hRes2.headers.get('content-length') || 0);
+                        if (len2 > 50000) exactBestBytes = len2;
+                      }
+                    }
+                  } catch {
+                    // Non-fatal secondary probe
                   }
                 }
               }

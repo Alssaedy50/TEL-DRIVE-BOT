@@ -1147,22 +1147,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val token = runCatching { api.getIdToken(false) }.getOrNull()
                         if (!token.isNullOrBlank()) {
                             val dlUrl = "$base/api/jobs/${job.id}/download"
-                            val isAudio = job.fileName.endsWith(".mp3", true) || job.fileName.endsWith(".m4a", true)
+                            val isMp3 = job.fileName.endsWith(".mp3", true)
+                            val isM4a = job.fileName.endsWith(".m4a", true)
                             enqueuePhoneDownload(
                                 url = dlUrl,
                                 title = job.fileName,
-                                mimeType = if (isAudio) "audio/mp4" else "video/mp4",
-                                extHint = if (isAudio) "m4a" else "mp4",
+                                mimeType = when {
+                                    isMp3 -> "audio/mpeg"
+                                    isM4a -> "audio/mp4"
+                                    else -> "video/mp4"
+                                },
+                                extHint = when {
+                                    isMp3 -> "mp3"
+                                    isM4a -> "m4a"
+                                    else -> "mp4"
+                                },
                                 expectedBytes = job.totalBytes,
                                 authToken = token,
                                 userAgent = null
                             )
-                            // Remove intermediate cloud phone-handoff job so only ONE card appears in JobsScreen
+                            // Hide intermediate cloud phone-handoff card locally (keep Firestore doc alive so LocalDownloadWorker can stream & resume without HTTP 404)
                             hiddenLocalJobIds.add(job.id)
                             api.addHiddenJobId(job.id)
                             cachedCloudJobs = cachedCloudJobs.filterNot { it.id == job.id }
                             publishMergedJobs()
-                            viewModelScope.launch { runCatching { api.deleteJob(job.id) } }
                             _state.update { it.copy(messageAr = "بدأ حفظ ${job.fileName} على الهاتف.") }
                         }
                     }
