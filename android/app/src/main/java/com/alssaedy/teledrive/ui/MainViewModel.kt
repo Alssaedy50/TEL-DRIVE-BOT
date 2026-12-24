@@ -489,7 +489,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     var targetFolderName = s.transferFolderName ?: s.profile.settings.defaultFolderName
                     if (s.selectedDestination == "drive" && s.createPlaylistSubfolder) {
                         val safeFolderName = inspected.title
-                            .replace(Regex("[\\/:*?"<>|]"), " ")
+                            .replace(Regex("[^\\p{L}\\p{N}\\s._-]"), " ")
                             .trim()
                             .take(60)
                             .ifBlank { "قائمة يوتيوب" }
