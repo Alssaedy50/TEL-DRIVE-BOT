@@ -633,16 +633,33 @@ async function dispatchCloudWorker(env, inputs) {
     'api.github.com/repos/' +
     repo +
     '/actions/workflows/cloud-worker.yml/dispatches';
-  return fetch(apiUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: 'Bearer ' + env.GITHUB_TOKEN,
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'naqel-cloudflare-bridge',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ ref: 'main', inputs }),
-  });
+  const payload = JSON.stringify({ ref: 'main', inputs: inputs || { max_minutes: '40' } });
+  let lastStatus = 0;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(apiUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + env.GITHUB_TOKEN,
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'naqel-cloudflare-bridge',
+          'Content-Type': 'application/json',
+        },
+        body: payload,
+      });
+      lastStatus = res.status;
+      if (res.ok || res.status === 204) {
+        fsSet(env, 'runtime/worker_state', { lastWorkerDispatchAt: Date.now(), lastStatus }, true).catch(() => {});
+        return { ok: true, status: res.status };
+      }
+    } catch {
+      lastStatus = 0;
+    }
+    if (attempt === 0) {
+      await new Promise((r) => setTimeout(r, 350));
+    }
+  }
+  return { ok: false, status: lastStatus };
 }
 
 function detectPlatformAr(urlStr) {
@@ -1168,11 +1185,23 @@ export default {
         const edgeBotReady = Boolean(await getBotToken(env).catch(() => ''));
         return jsonResp({
           ok: true,
-          ver: '1.2.21',
+          ver: '1.2.22',
           edgeBotReady,
           mode: 'github-actions-bridge',
           botUsername: (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim(),
         });
+      }
+
+      // POST /api/worker/auto-chain (rate-limited continuation trigger when worker hits 40m deadline)
+      if (request.method === 'POST' && path === '/api/worker/auto-chain') {
+        const now = Date.now();
+        const state = await fsGet(env, 'runtime/worker_state').catch(() => null);
+        const lastDispatch = Number(state?.lastWorkerDispatchAt || 0);
+        if (now - lastDispatch < 90000) {
+          return jsonResp({ ok: true, throttled: true });
+        }
+        const dRes = await dispatchCloudWorker(env, { max_minutes: '40' });
+        return jsonResp({ ok: Boolean(dRes && dRes.ok) });
       }
 
       // Browser OAuth Sign-In + Drive Linking (works on all Android devices with zero SHA-1 needed)
@@ -1947,11 +1976,58 @@ export default {
           });
         }
 
-        // GET /api/jobs
+        // GET /api/jobs (with self-healing cloud worker watchdog)
         if (request.method === 'GET' && path === '/api/jobs') {
           const allJobs = await fsQueryJobsByUid(env, user.uid, 40);
           const jobs = allJobs.filter((j) => !j.deleted);
+          const hasRunning = jobs.some((j) => j.status === 'running');
+          const now = Date.now();
+          const staleQueued = jobs.some(
+            (j) => j.status === 'queued' && now - Number(j.updatedAt || j.createdAt || 0) > 45000
+          );
+          if (staleQueued && !hasRunning) {
+            try {
+              const state = await fsGet(env, 'runtime/worker_state').catch(() => null);
+              const lastDispatch = Number(state?.lastWorkerDispatchAt || 0);
+              if (now - lastDispatch > 90000) {
+                await fsSet(env, 'runtime/worker_state', { lastWorkerDispatchAt: now }, true).catch(() => {});
+                await dispatchCloudWorker(env, { max_minutes: '40' });
+              }
+            } catch {
+              // Non-fatal watchdog error
+            }
+          }
           return jsonResp({ jobs });
+        }
+
+        // POST /api/worker/wake (manual cloud worker wake button)
+        if (request.method === 'POST' && path === '/api/worker/wake') {
+          const now = Date.now();
+          const state = await fsGet(env, 'runtime/worker_state').catch(() => null);
+          const lastDispatch = Number(state?.lastWorkerDispatchAt || 0);
+          if (now - lastDispatch < 25000) {
+            return jsonResp({
+              ok: true,
+              dispatched: true,
+              messageAr: 'العامل السحابي قيد التشغيل بالفعل، سيبدأ النقل خلال لحظات.',
+            });
+          }
+          const res = await dispatchCloudWorker(env, { max_minutes: '40' });
+          if (res.ok) {
+            return jsonResp({
+              ok: true,
+              dispatched: true,
+              messageAr: 'تم تشغيل العامل السحابي بنجاح، سيبدأ النقل خلال ثوانٍ.',
+            });
+          }
+          return jsonResp(
+            {
+              ok: false,
+              dispatched: false,
+              errorAr: 'تعذّر تنشيط العامل السحابي حالياً، حاول مرة أخرى بعد لحظة.',
+            },
+            502
+          );
         }
 
         // GET /api/jobs/:jobId/download (streams completed Drive file to Android phone)
@@ -2049,10 +2125,8 @@ export default {
           };
 
           await fsSet(env, `jobs/${jobId}`, job, false);
-          ctx.waitUntil(
-            dispatchCloudWorker(env, { job_id: jobId, max_minutes: '40' })
-          );
-          return jsonResp({ ok: true, job });
+          const dRes = await dispatchCloudWorker(env, { job_id: jobId, max_minutes: '40' });
+          return jsonResp({ ok: true, job, workerDispatched: Boolean(dRes && dRes.ok) });
         }
 
         // POST /api/jobs/start-batch (YouTube Playlist batch enqueue)
@@ -2136,10 +2210,12 @@ export default {
             await Promise.all(chunk.map((job) => fsSet(env, `jobs/${job.id}`, job, false)));
           }
           const queuedCount = toWrite.length;
+          let workerDispatched = false;
           if (queuedCount > 0) {
-            ctx.waitUntil(dispatchCloudWorker(env, { max_minutes: '40' }));
+            const dRes = await dispatchCloudWorker(env, { max_minutes: '40' });
+            workerDispatched = Boolean(dRes && dRes.ok);
           }
-          return jsonResp({ ok: true, queuedCount, skippedCount });
+          return jsonResp({ ok: true, queuedCount, skippedCount, workerDispatched });
         }
 
         // POST /api/jobs/:jobId/action

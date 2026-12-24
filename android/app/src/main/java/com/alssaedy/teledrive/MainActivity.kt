@@ -149,6 +149,7 @@ class MainActivity : ComponentActivity() {
                                         onDelete = viewModel::deleteJob,
                                         onBatchAction = viewModel::performBatchJobAction,
                                         onBatchDelete = viewModel::deleteJobs,
+                        onWakeCloudWorker = viewModel::wakeCloudWorker,
                                         onPushToDrive = { viewModel.pushLocalJobToDrive(it) },
                                         onPushToTelegram = viewModel::pushLocalJobToTelegram
                                     )

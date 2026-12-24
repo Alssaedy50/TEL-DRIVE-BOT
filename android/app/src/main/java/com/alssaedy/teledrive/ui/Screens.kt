@@ -998,6 +998,7 @@ fun JobsScreen(
     onDelete: (String) -> Unit,
     onBatchAction: (Set<String>, String) -> Unit = { ids, act -> ids.forEach { onAction(it, act) } },
     onBatchDelete: (Set<String>) -> Unit = { ids -> ids.forEach { onDelete(it) } },
+    onWakeCloudWorker: () -> Unit = {},
     onPushToDrive: (TransferJob) -> Unit = {},
     onPushToTelegram: (TransferJob) -> Unit = {}
 ) {
@@ -1202,6 +1203,56 @@ fun JobsScreen(
             }
         }
 
+        val queuedCloudCount = jobs.count { it.status == "queued" && !it.id.startsWith("local_") }
+        val runningCloudCount = jobs.count { it.status == "running" && !it.id.startsWith("local_") }
+        if (queuedCloudCount > 0 && runningCloudCount == 0 && !selectionMode) {
+            item(key = "cloud_wake_bar") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(PrimaryBlue.copy(alpha = 0.12f))
+                        .border(1.dp, PrimaryBlue.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Rounded.CloudSync,
+                            contentDescription = null,
+                            tint = PrimaryBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "$queuedCloudCount عملية بانتظار بدء السحابة",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        color = PrimaryBlue,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.clickable { onWakeCloudWorker() }
+                    ) {
+                        Text(
+                            "تشغيل السحابة الآن",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.Black,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
         items(jobs, key = { it.id }) { job ->
             val isSelected = job.id in selectedIds
             JobRowCard(

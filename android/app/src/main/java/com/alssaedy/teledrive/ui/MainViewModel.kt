@@ -677,6 +677,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
     }
 
+    fun wakeCloudWorker() {
+        viewModelScope.launch {
+            _state.update { it.copy(messageAr = "جاري تنشيط العامل السحابي...") }
+            val (ok, msg) = api.wakeCloudWorker()
+            _state.update { it.copy(messageAr = msg) }
+            if (ok) refreshJobs()
+        }
+    }
+
     fun performBatchJobAction(jobIds: Set<String>, action: String) = viewModelScope.launch {
         if (jobIds.isEmpty()) return@launch
         jobIds.forEach { id -> performJobAction(id, action) }

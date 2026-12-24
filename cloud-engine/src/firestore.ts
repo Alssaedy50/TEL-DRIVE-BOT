@@ -293,11 +293,13 @@ export async function listQueuedJobs(limitCount: number = 25): Promise<TransferJ
   const snap = await getDb()
     .collection('jobs')
     .where('status', '==', 'queued')
-    .limit(limitCount)
+    .limit(Math.max(limitCount * 2, 50))
     .get();
   return snap.docs
-    .map((d) => d.data() as TransferJob)
-    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    .map((d) => d.data() as TransferJob & { deleted?: boolean })
+    .filter((j) => !j.deleted)
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+    .slice(0, limitCount);
 }
 
 export async function reapStaleRunningJobs(maxAgeMs: number = 12 * 60 * 1000): Promise<number> {

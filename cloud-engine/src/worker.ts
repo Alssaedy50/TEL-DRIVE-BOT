@@ -223,15 +223,31 @@ async function main(): Promise<void> {
       break;
     }
 
-    const batch = jobs.slice(0, MAX_CONCURRENT_JOBS);
     const claimed: TransferJob[] = [];
-    for (const candidate of batch) {
+    for (const candidate of jobs) {
+      if (claimed.length >= MAX_CONCURRENT_JOBS) break;
       const lock = await claimJobForExecution(candidate.id).catch(() => null);
       if (lock) claimed.push(lock);
     }
     if (claimed.length === 0) break;
     await Promise.all(claimed.map((job) => runJobWithCancelWatcher(job)));
     totalProcessed += claimed.length;
+  }
+
+  // Auto-chain a continuation run if we reached the time limit with remaining queued jobs
+  if (Date.now() >= deadline) {
+    try {
+      const remaining = await listQueuedJobs(1);
+      if (remaining.length > 0) {
+        console.log('[Worker] Deadline reached with queued jobs remaining; requesting continuation run.');
+        await fetch('https://tel-drive-botapp.vercel.app/api/worker/auto-chain', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        }).catch(() => {});
+      }
+    } catch {
+      // Ignore continuation errors
+    }
   }
 
   console.log(
