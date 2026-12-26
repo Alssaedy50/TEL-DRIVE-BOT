@@ -31,8 +31,11 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.lifecycle.lifecycleScope
 import com.alssaedy.teledrive.ui.*
+import com.alssaedy.teledrive.ui.theme.AccentPillBg
+import com.alssaedy.teledrive.ui.theme.BrandBlue
 import com.alssaedy.teledrive.ui.theme.CardDark
 import com.alssaedy.teledrive.ui.theme.TeleDriveTheme
+import com.alssaedy.teledrive.ui.theme.TextMuted
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
@@ -75,6 +78,14 @@ class MainActivity : ComponentActivity() {
                             }
                         }.onFailure {
                             viewModel.showMessage("تعذّر إتمام ربط درايف.")
+                        }
+                    }
+
+                    val filePickerLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.OpenDocument()
+                    ) { uri ->
+                        if (uri != null) {
+                            viewModel.uploadPickedLocalFile(uri)
                         }
                     }
 
@@ -121,7 +132,14 @@ class MainActivity : ComponentActivity() {
                                             selected = activeTab == index,
                                             onClick = { activeTab = index; if (index == 3) viewModel.checkServerHealth() },
                                             icon = { Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp)) },
-                                            label = { Text(label, fontSize = 11.sp) }
+                                            label = { Text(label, fontSize = 11.sp) },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = BrandBlue,
+                                                selectedTextColor = BrandBlue,
+                                                indicatorColor = AccentPillBg,
+                                                unselectedIconColor = TextMuted,
+                                                unselectedTextColor = TextMuted
+                                            )
                                         )
                                     }
                                 }
@@ -140,6 +158,7 @@ class MainActivity : ComponentActivity() {
                                         onSelectAllPlaylist = viewModel::selectAllPlaylistItems,
                                         onClearPlaylist = viewModel::clearPlaylistSelection,
                                         onTogglePlaylistSubfolder = viewModel::setCreatePlaylistSubfolder,
+                                        onPickLocalFile = { filePickerLauncher.launch(arrayOf("*/*")) },
                                         onInspect = { viewModel.inspectUrl(false) },
                                         onStart = viewModel::startTransfer
                                     )
