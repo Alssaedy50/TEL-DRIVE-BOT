@@ -1,11 +1,6 @@
 package com.alssaedy.teledrive.ui
 
 import android.app.Application
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.Environment
-import android.provider.OpenableColumns
 import java.io.File
 import org.json.JSONObject
 import okhttp3.Request
@@ -16,6 +11,8 @@ import com.alssaedy.teledrive.worker.UpdateDownloadWorker
 import com.alssaedy.teledrive.data.AppUpdateInfo
 import com.alssaedy.teledrive.data.AppUpdateDownloadState
 import com.alssaedy.teledrive.BuildConfig
+import android.os.Environment
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.BackoffPolicy
@@ -105,8 +102,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val hiddenLocalJobIds = api.getHiddenJobIds().toMutableSet()
     private val cleanedUpPhoneCloudJobs = mutableSetOf<String>()
     private val localJobMeta = api.getLocalJobMeta() // persisted workId -> (fileName, createdAt)
-    private val localRetrySpecs = mutableMapOf<String, Pair<Boolean, Data>>()
-    private var rawRootFolders: List<DriveFolder> = emptyList()
 
     private var cachedCloudJobs: List<TransferJob> = emptyList()
     private var cachedLocalJobs: List<TransferJob> = emptyList()
@@ -188,19 +183,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             "running" -> prog.getInt(LocalDownloadWorker.KEY_PROG_PERCENT, 0)
                             else -> 0
                         }
-                        val uploadTarget = prog.getString(LocalUploadWorker.KEY_TARGET)
-                            ?: out.getString(LocalUploadWorker.KEY_TARGET)
-                            ?: if (info.tags.contains("naqel_target_telegram")) "telegram"
-                            else if (info.tags.contains("naqel_target_drive")) "drive"
-                            else null
-                        val isUpload = info.tags.contains(LocalUploadWorker.TAG_LOCAL_UPLOAD) || !uploadTarget.isNullOrBlank()
                         val errMsg = if (status == "failed") {
-                            out.getString(LocalDownloadWorker.KEY_ERROR)
-                                ?: if (isUpload) "تعذّر رفع الملف." else "تعذّر حفظ الملف على الهاتف."
+                            out.getString(LocalDownloadWorker.KEY_ERROR) ?: "تعذّر حفظ الملف على الهاتف."
                         } else null
 
                         val savedUri = out.getString(LocalDownloadWorker.KEY_SAVED_URI).orEmpty()
                         val savedMime = out.getString(LocalDownloadWorker.KEY_MIME_TYPE).orEmpty()
+                        val uploadTarget = prog.getString(LocalUploadWorker.KEY_TARGET)
+                            ?: out.getString(LocalUploadWorker.KEY_TARGET)
+                        val isUpload = info.tags.contains(LocalUploadWorker.TAG_LOCAL_UPLOAD) || !uploadTarget.isNullOrBlank()
                         val effectiveDest = if (isUpload) (uploadTarget ?: "drive") else "phone"
                         val effectiveFolder = if (isUpload && effectiveDest == "drive") {
                             out.getString(LocalUploadWorker.KEY_FOLDER_NAME)
@@ -674,6 +665,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startBrowserMediaTransfer(item: DetectedMediaItem, destination: String) = viewModelScope.launch {
+        val s = _state.value
+        if (destination == "phone") {
+            enqueuePhoneDownload(
+                url = item.url,
+                title = item.title,
+                mimeType = item.mimeType.ifBlank { "application/octet-stream" },
+                extHint = item.ext.ifBlank { "mp4" },
+                expectedBytes = item.sizeBytes,
+                authToken = null,
+                userAgent = MOBILE_CHROME_UA,
+                cookie = item.cookies.takeIf { it.isNotBlank() },
+                referer = item.referer.takeIf { it.isNotBlank() }
+            )
+            _state.update { it.copy(messageAr = "بدأ التنزيل إلى الهاتف: ${item.title}") }
+            return@launch
+        }
+
+        if (destination == "drive" && !s.profile.driveLinked) {
+            _state.update { it.copy(messageAr = "يرجى ربط حساب جوجل درايف من الإعدادات أولاً.") }
+            return@launch
+        }
+        if (destination == "telegram" && !s.profile.telegramLinked) {
+            _state.update { it.copy(messageAr = "يرجى ربط حساب تليجرام من الإعدادات أولاً.") }
+            return@launch
+        }
+
+        _state.update { it.copy(isBusy = true) }
+        runCatching {
+            api.startCloudJob(
+                url = item.url,
+                destination = destination,
+                quality = if (item.isAudio) "audio" else "best",
+                title = item.title,
+                estimatedBytes = item.sizeBytes,
+                folderId = if (destination == "drive") (s.transferFolderId ?: s.profile.settings.defaultFolderId) else null,
+                folderName = if (destination == "drive") (s.transferFolderName ?: s.profile.settings.defaultFolderName) else null
+            )
+        }.onSuccess {
+            val destLabel = if (destination == "drive") "جوجل درايف" else "تليجرام"
+            _state.update {
+                it.copy(
+                    isBusy = false,
+                    messageAr = "تمت إضافة «${item.title}» إلى طابور النقل السحابي ($destLabel)."
+                )
+            }
+            refreshJobsOnce()
+        }.onFailure { err ->
+            val msg = if (err is ApiException) err.messageAr else "تعذّر إرسال الملف للسحابة."
+            _state.update { it.copy(isBusy = false, messageAr = msg) }
+        }
+    }
+
     private fun enqueuePhoneDownload(
         url: String,
         title: String,
@@ -684,7 +728,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         userAgent: String?,
         audioUrl: String? = null,
         fallbackUrl: String? = null,
-        cleanupCloudJobId: String? = null
+        cleanupCloudJobId: String? = null,
+        cookie: String? = null,
+        referer: String? = null
     ) {
         val cleanName = title.replace(Regex("[^\\p{L}\\p{N}\\s._-]"), "").trim().ifBlank { "media" }
         val finalName = if (cleanName.contains('.')) cleanName else "$cleanName.$extHint"
@@ -702,6 +748,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!userAgent.isNullOrBlank()) {
             builder.putString(LocalDownloadWorker.KEY_USER_AGENT, userAgent)
         }
+        if (!cookie.isNullOrBlank()) {
+            builder.putString(LocalDownloadWorker.KEY_COOKIE, cookie)
+        }
+        if (!referer.isNullOrBlank()) {
+            builder.putString(LocalDownloadWorker.KEY_REFERER, referer)
+        }
         if (!audioUrl.isNullOrBlank()) {
             builder.putString(LocalDownloadWorker.KEY_AUDIO_URL, audioUrl)
         }
@@ -711,18 +763,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val netConstraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
-        val inputData = builder.build()
         val req = OneTimeWorkRequestBuilder<LocalDownloadWorker>()
             .addTag(LocalDownloadWorker.TAG_LOCAL_DOWNLOAD)
             .setConstraints(netConstraints)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10L, TimeUnit.SECONDS)
-            .setInputData(inputData)
+            .setInputData(builder.build())
             .build()
         val nowTs = System.currentTimeMillis()
-        val reqId = req.id.toString()
-        localJobMeta[reqId] = finalName to nowTs
-        localRetrySpecs[reqId] = false to inputData
-        api.saveLocalJobMeta(reqId, finalName, nowTs)
+        localJobMeta[req.id.toString()] = finalName to nowTs
+        api.saveLocalJobMeta(req.id.toString(), finalName, nowTs)
         val uniqueName = "naqel_dl_${(url + "|" + finalName).hashCode()}"
         workManager.enqueueUniqueWork(uniqueName, ExistingWorkPolicy.KEEP, req)
     }
@@ -730,50 +779,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun performJobAction(jobId: String, action: String) = viewModelScope.launch {
         val local = cachedLocalJobs.firstOrNull { it.id == jobId }
         if (local != null) {
-            when (action) {
-                "cancel" -> runCatching { workManager.cancelWorkById(UUID.fromString(jobId)) }
-                "retry" -> {
-                    val spec = localRetrySpecs[jobId]
-                    if (spec == null) {
-                        _state.update { it.copy(messageAr = "انتهت بيانات إعادة المحاولة لهذه العملية، أعد إرسال الطلب.") }
-                        return@launch
-                    }
-                    hiddenLocalJobIds.add(jobId)
-                    api.addHiddenJobId(jobId)
-                    runCatching { workManager.cancelWorkById(UUID.fromString(jobId)) }
-                    cachedLocalJobs = cachedLocalJobs.filterNot { it.id == jobId }
-                    publishMergedJobs()
-
-                    val netConstraints = Constraints.Builder()
-                        .setRequiredNetworkType(NetworkType.CONNECTED)
-                        .build()
-                    val (isUpload, inputData) = spec
-                    val req = if (isUpload) {
-                        val retryTarget = inputData.getString(LocalUploadWorker.KEY_TARGET) ?: "drive"
-                        OneTimeWorkRequestBuilder<LocalUploadWorker>()
-                            .addTag(LocalUploadWorker.TAG_LOCAL_UPLOAD)
-                            .addTag(LocalDownloadWorker.TAG_LOCAL_DOWNLOAD)
-                            .addTag("naqel_target_$retryTarget")
-                            .setConstraints(netConstraints)
-                            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10L, TimeUnit.SECONDS)
-                            .setInputData(inputData)
-                            .build()
-                    } else {
-                        OneTimeWorkRequestBuilder<LocalDownloadWorker>()
-                            .addTag(LocalDownloadWorker.TAG_LOCAL_DOWNLOAD)
-                            .setConstraints(netConstraints)
-                            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10L, TimeUnit.SECONDS)
-                            .setInputData(inputData)
-                            .build()
-                    }
-                    val nowTs = System.currentTimeMillis()
-                    val newId = req.id.toString()
-                    localJobMeta[newId] = local.fileName to nowTs
-                    localRetrySpecs[newId] = spec
-                    api.saveLocalJobMeta(newId, local.fileName, nowTs)
-                    workManager.enqueueUniqueWork("naqel_retry_$newId", ExistingWorkPolicy.REPLACE, req)
-                    _state.update { it.copy(messageAr = "تمت إعادة جدولة: ${local.fileName}") }
-                }
+            if (action == "cancel") {
+                runCatching { workManager.cancelWorkById(UUID.fromString(jobId)) }
             }
             return@launch
         }
@@ -830,15 +837,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadFolders() = viewModelScope.launch {
         runCatching { api.listDriveFolders() }
-            .onSuccess { list ->
-                rawRootFolders = list
-                val sorted = if (_state.value.driveSort == "name_asc") {
-                    list.sortedBy { it.name.lowercase() }
-                } else {
-                    list
-                }
-                _state.update { it.copy(folders = sorted) }
-            }
+            .onSuccess { list -> _state.update { it.copy(folders = list) } }
     }
 
     fun openDriveFolder(folder: DriveFolder) = viewModelScope.launch {
@@ -926,101 +925,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(messageAr = "رابط الملف المحلي غير متوفر لهذه العملية.") }
             return
         }
-        enqueueLocalUriUpload(
-            uriStr = job.localUri,
-            fileName = job.fileName,
-            mimeType = job.mimeType,
-            totalBytes = job.totalBytes,
-            target = target,
-            folderId = folderId,
-            uniqueKey = "naqel_up_${job.id}_$target"
-        )
-    }
-
-    private fun enqueueLocalUriUpload(
-        uriStr: String,
-        fileName: String,
-        mimeType: String,
-        totalBytes: Long,
-        target: String,
-        folderId: String?,
-        uniqueKey: String
-    ) {
         val data = Data.Builder()
-            .putString(LocalUploadWorker.KEY_URI, uriStr)
-            .putString(LocalUploadWorker.KEY_FILE_NAME, fileName)
-            .putString(LocalUploadWorker.KEY_MIME_TYPE, mimeType)
+            .putString(LocalUploadWorker.KEY_URI, job.localUri)
+            .putString(LocalUploadWorker.KEY_FILE_NAME, job.fileName)
+            .putString(LocalUploadWorker.KEY_MIME_TYPE, job.mimeType)
             .putString(LocalUploadWorker.KEY_TARGET, target)
-            .putLong(LocalUploadWorker.KEY_TOTAL_BYTES, totalBytes)
+            .putLong(LocalUploadWorker.KEY_TOTAL_BYTES, job.totalBytes)
         if (!folderId.isNullOrBlank()) {
             data.putString(LocalUploadWorker.KEY_FOLDER_ID, folderId)
         }
-        val inputData = data.build()
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
         val req = OneTimeWorkRequestBuilder<LocalUploadWorker>()
             .addTag(LocalUploadWorker.TAG_LOCAL_UPLOAD)
             .addTag(LocalDownloadWorker.TAG_LOCAL_DOWNLOAD)
-            .addTag("naqel_target_$target")
             .setConstraints(constraints)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10L, TimeUnit.SECONDS)
-            .setInputData(inputData)
+            .setInputData(data.build())
             .build()
         val nowTs = System.currentTimeMillis()
-        val reqId = req.id.toString()
-        localJobMeta[reqId] = fileName to nowTs
-        localRetrySpecs[reqId] = true to inputData
-        api.saveLocalJobMeta(reqId, fileName, nowTs)
-        workManager.enqueueUniqueWork(uniqueKey, ExistingWorkPolicy.KEEP, req)
+        localJobMeta[req.id.toString()] = job.fileName to nowTs
+        api.saveLocalJobMeta(req.id.toString(), job.fileName, nowTs)
+        val uniqueName = "naqel_up_${job.id}_$target"
+        workManager.enqueueUniqueWork(uniqueName, ExistingWorkPolicy.KEEP, req)
         val label = if (target == "telegram") "تليجرام" else "درايف"
         _state.update { it.copy(messageAr = "بدأ الرفع في الخلفية إلى $label — يستمر حتى عند الخروج أو انقطاع الإنترنت.") }
-    }
-
-    fun uploadPickedLocalFile(uri: Uri) {
-        val s = _state.value
-        val target = if (s.selectedDestination == "telegram") "telegram" else "drive"
-        if (target == "drive" && !s.profile.driveLinked) {
-            _state.update { it.copy(messageAr = "يرجى ربط حساب درايف من الإعدادات أولاً.") }
-            return
-        }
-        if (target == "telegram" && !s.profile.telegramLinked) {
-            _state.update { it.copy(messageAr = "يرجى ربط تليجرام من الإعدادات أولاً.") }
-            return
-        }
-        val ctx = getApplication<Application>()
-        val cr = ctx.contentResolver
-        runCatching {
-            cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        var displayName = "ملف_${System.currentTimeMillis()}"
-        var sizeBytes = 0L
-        runCatching {
-            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0 && !c.isNull(nameIdx)) {
-                        val n = c.getString(nameIdx)
-                        if (!n.isNullOrBlank()) displayName = n
-                    }
-                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
-                        sizeBytes = c.getLong(sizeIdx).coerceAtLeast(0L)
-                    }
-                }
-            }
-        }
-        val mimeType = cr.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
-        val folderId = if (target == "drive") (s.transferFolderId ?: s.profile.settings.defaultFolderId) else null
-        enqueueLocalUriUpload(
-            uriStr = uri.toString(),
-            fileName = displayName,
-            mimeType = mimeType,
-            totalBytes = sizeBytes,
-            target = target,
-            folderId = folderId,
-            uniqueKey = "naqel_pick_${UUID.randomUUID()}_$target"
-        )
     }
 
     fun pushLocalJobToDrive(job: TransferJob, folderId: String? = null) {
@@ -1113,10 +1043,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (open != null) {
             openDriveFolder(open)
         } else {
-            val baseList = if (rawRootFolders.isNotEmpty()) rawRootFolders else _state.value.folders
             val sortedFolders = when (sort) {
-                "name_asc" -> baseList.sortedBy { it.name.lowercase() }
-                else -> baseList
+                "name_asc" -> _state.value.folders.sortedBy { it.name.lowercase() }
+                else -> _state.value.folders
             }
             _state.update { it.copy(folders = sortedFolders) }
         }
@@ -1129,16 +1058,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(isBusy = true) }
         runCatching { api.createDriveFolder(trimmed, parentId) }
             .onSuccess { folder ->
-                if (parentId == null) {
-                    rawRootFolders = listOf(folder) + rawRootFolders
-                }
                 _state.update {
                     it.copy(
                         isBusy = false,
-                        folders = if (parentId == null) {
-                            if (it.driveSort == "name_asc") rawRootFolders.sortedBy { f -> f.name.lowercase() }
-                            else rawRootFolders
-                        } else it.folders,
+                        folders = if (parentId == null) listOf(folder) + it.folders else it.folders,
                         messageAr = "تم إنشاء المجلد."
                     )
                 }

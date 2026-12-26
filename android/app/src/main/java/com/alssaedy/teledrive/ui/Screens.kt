@@ -149,9 +149,9 @@ fun HomeScreen(
     onSelectAllPlaylist: () -> Unit = {},
     onClearPlaylist: () -> Unit = {},
     onTogglePlaylistSubfolder: (Boolean) -> Unit = {},
-    onPickLocalFile: () -> Unit = {},
     onInspect: () -> Unit,
-    onStart: () -> Unit
+    onStart: () -> Unit,
+    onOpenSmartBrowser: (String) -> Unit = {}
 ) {
     val clipboard = LocalClipboardManager.current
     val inspected = state.inspectResult
@@ -391,15 +391,7 @@ fun HomeScreen(
                 OutlinedTextField(
                     value = state.inputUrl,
                     onValueChange = onUrlChange,
-                    placeholder = {
-                        Text(
-                            "الصق رابط فيديو أو ملف هنا...",
-                            fontSize = 13.sp,
-                            color = TextMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
+                    placeholder = { Text("الصق رابط فيديو أو ملف مباشر هنا...", fontSize = 13.sp, color = TextMuted) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -518,32 +510,6 @@ fun HomeScreen(
                     }
                 }
 
-                // Direct phone file upload shortcut when transferring to Drive or Telegram
-                if (state.selectedDestination != "phone" && state.inputUrl.isBlank()) {
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = onPickLocalFile,
-                        shape = RoundedCornerShape(11.dp),
-                        border = BorderStroke(1.dp, CardBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = CardElevated,
-                            contentColor = TextPrimary
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(40.dp)
-                    ) {
-                        Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = BrandTeal, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            if (state.selectedDestination == "telegram") "رفع ملف من الهاتف إلى تليجرام"
-                            else "رفع ملف من الهاتف إلى درايف",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-
                 // Inspect button when URL is typed but not inspected yet
                 if (state.inputUrl.trim().startsWith("http") && inspected == null && !state.isInspecting) {
                     Spacer(Modifier.height(10.dp))
@@ -562,6 +528,71 @@ fun HomeScreen(
                         Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(ArabicText.BTN_INSPECT, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        }
+
+        // Universal Smart Media Browser Card (All Platforms & Websites)
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = CardDark,
+                border = BorderStroke(1.dp, AccentPillBorder.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenSmartBrowser(state.inputUrl.trim()) }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(AccentPillBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.TravelExplore,
+                            contentDescription = null,
+                            tint = BrandBlue,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "المتصفح الذكي الشامل",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "افتح Google Flow أو أي موقع وابحث واكتشف الفيديوهات والملفات تلقائياً",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 11.5.sp,
+                            color = TextSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = AccentPillBg,
+                        border = BorderStroke(1.dp, AccentPillBorder)
+                    ) {
+                        Text(
+                            "فتح",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = BrandBlue,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
                     }
                 }
             }
@@ -901,14 +932,14 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            Icons.Rounded.AutoAwesome,
+                            Icons.Rounded.Link,
                             contentDescription = null,
-                            tint = BrandTeal,
-                            modifier = Modifier.size(18.dp)
+                            tint = TextMuted,
+                            modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            "يدعم يوتيوب وقوائم التشغيل والمنصات والروابط المباشرة، أو رفع ملف من الهاتف.",
+                            "الصق أي رابط فيديو أو ملف مباشر للتعرف عليه تلقائياً وعرض الصيغ والأحجام المتاحة.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextMuted
                         )
@@ -917,7 +948,7 @@ fun HomeScreen(
             }
         }
 
-        // Quick Account Status Strip (without duplicating the selected Drive folder)
+        // Quick Account & Folder Status Strip
         item {
             RefinedCard {
                 Row(
@@ -927,18 +958,16 @@ fun HomeScreen(
                 ) {
                     StatusDotLabel("درايف", state.profile.driveLinked)
                     StatusDotLabel("تليجرام", state.profile.telegramLinked)
-                    val accountHint = state.profile.telegramUsername?.let { "@$it" }
-                        ?: state.profile.driveEmail.takeIf { it.isNotBlank() }
-                        ?: state.profile.email.takeIf { it.isNotBlank() }
-                        ?: "غير مربوط"
-                    Text(
-                        accountHint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 150.dp)
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            state.profile.settings.defaultFolderName,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -1092,27 +1121,10 @@ fun JobsScreen(
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val cloudJobs = remember(jobs) { jobs.filter { it.destination != "phone" } }
-    val phoneJobs = remember(jobs) { jobs.filter { it.destination == "phone" } }
-    var activeScope by remember {
-        mutableStateOf(if (cloudJobs.isEmpty() && phoneJobs.isNotEmpty()) "phone" else "cloud")
-    }
-    var statusFilter by remember { mutableStateOf("all") }
-
-    val scopedJobs = if (activeScope == "phone") phoneJobs else cloudJobs
-    val visibleJobs = remember(scopedJobs, statusFilter) {
-        when (statusFilter) {
-            "active" -> scopedJobs.filter { it.status == "running" || it.status == "queued" || it.status == "paused" }
-            "completed" -> scopedJobs.filter { it.status == "completed" }
-            "failed" -> scopedJobs.filter { it.status == "failed" || it.status == "cancelled" }
-            else -> scopedJobs
-        }
-    }
-
-    LaunchedEffect(visibleJobs) {
-        val valid = visibleJobs.map { it.id }.toSet()
+    LaunchedEffect(jobs) {
+        val valid = jobs.map { it.id }.toSet()
         selectedIds = selectedIds.intersect(valid)
-        if (selectedIds.isEmpty() && selectionMode && visibleJobs.isEmpty()) selectionMode = false
+        if (selectedIds.isEmpty() && selectionMode && jobs.isEmpty()) selectionMode = false
     }
 
     BackHandler(enabled = playingJob != null || selectionMode) {
@@ -1158,10 +1170,6 @@ fun JobsScreen(
         return
     }
 
-    val completedInScopeIds = remember(scopedJobs) {
-        scopedJobs.filter { it.status == "completed" }.map { it.id }.toSet()
-    }
-
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -1176,7 +1184,7 @@ fun JobsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    if (selectionMode) "محدد: ${selectedIds.size} من ${visibleJobs.size}" else "العمليات (${scopedJobs.size})",
+                    if (selectionMode) "محدد: ${selectedIds.size} من ${jobs.size}" else "العمليات (${jobs.size})",
                     style = MaterialTheme.typography.titleMedium,
                     color = if (selectionMode) BrandBlue else TextPrimary
                 )
@@ -1184,13 +1192,13 @@ fun JobsScreen(
                     if (selectionMode) {
                         TextButton(
                             onClick = {
-                                selectedIds = if (selectedIds.size == visibleJobs.size) emptySet() else visibleJobs.map { it.id }.toSet()
+                                selectedIds = if (selectedIds.size == jobs.size) emptySet() else jobs.map { it.id }.toSet()
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier.height(30.dp)
                         ) {
                             Text(
-                                if (selectedIds.size == visibleJobs.size) "إلغاء الكل" else "تحديد الكل",
+                                if (selectedIds.size == jobs.size) "إلغاء الكل" else "تحديد الكل",
                                 fontSize = 11.5.sp,
                                 color = BrandTeal
                             )
@@ -1203,148 +1211,16 @@ fun JobsScreen(
                             Text("إنهاء", fontSize = 11.5.sp, color = TextMuted)
                         }
                     } else {
-                        if (completedInScopeIds.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = { onBatchDelete(completedInScopeIds) },
-                                shape = RoundedCornerShape(9.dp),
-                                border = BorderStroke(1.dp, CardBorder),
-                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
-                                modifier = Modifier.height(30.dp)
-                            ) {
-                                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = BrandTeal, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("مسح المكتمل", fontSize = 11.sp, color = TextSecondary)
-                            }
-                        }
-                        if (visibleJobs.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = { selectionMode = true },
-                                shape = RoundedCornerShape(9.dp),
-                                border = BorderStroke(1.dp, CardBorder),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                modifier = Modifier.height(30.dp)
-                            ) {
-                                Icon(Icons.Rounded.Checklist, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("تحديد متعدد", fontSize = 11.sp, color = TextPrimary)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Separate Drive & Telegram transfers from Phone downloads
-        item {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = CardDark,
-                border = BorderStroke(1.dp, CardBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    val cloudActive = cloudJobs.any { it.status == "running" || it.status == "queued" }
-                    val phoneActive = phoneJobs.any { it.status == "running" || it.status == "queued" }
-                    val scopes = listOf(
-                        Triple("cloud", "درايف وتليجرام (${cloudJobs.size})", Icons.Rounded.CloudSync to cloudActive),
-                        Triple("phone", "الهاتف (${phoneJobs.size})", Icons.Rounded.PhoneAndroid to phoneActive)
-                    )
-                    scopes.forEach { (key, label, meta) ->
-                        val (icon, hasLive) = meta
-                        val selected = activeScope == key
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (selected) AccentPillBg else Color.Transparent)
-                                .clickable {
-                                    if (activeScope != key) {
-                                        activeScope = key
-                                        statusFilter = "all"
-                                        selectionMode = false
-                                        selectedIds = emptySet()
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    icon,
-                                    contentDescription = null,
-                                    tint = if (selected) BrandBlue else TextMuted,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    label,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected) BrandBlue else TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (hasLive) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(StatusGreen)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Status filter chips scoped to the active tab
-        if (scopedJobs.isNotEmpty()) {
-            item {
-                val activeCount = scopedJobs.count { it.status == "running" || it.status == "queued" || it.status == "paused" }
-                val completedCount = scopedJobs.count { it.status == "completed" }
-                val failedCount = scopedJobs.count { it.status == "failed" || it.status == "cancelled" }
-                val filters = listOf(
-                    "all" to "الكل (${scopedJobs.size})",
-                    "active" to "جارية ($activeCount)",
-                    "completed" to "مكتملة ($completedCount)",
-                    "failed" to "فاشلة ($failedCount)"
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    filters.forEach { (key, label) ->
-                        val active = statusFilter == key
-                        Surface(
+                        OutlinedButton(
+                            onClick = { selectionMode = true },
                             shape = RoundedCornerShape(9.dp),
-                            color = if (active) AccentPillBg else CardDark,
-                            border = BorderStroke(1.dp, if (active) AccentPillBorder else CardBorder),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(9.dp))
-                                .clickable {
-                                    statusFilter = key
-                                    selectionMode = false
-                                    selectedIds = emptySet()
-                                }
+                            border = BorderStroke(1.dp, CardBorder),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp)
                         ) {
-                            Text(
-                                label,
-                                fontSize = 11.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (active) BrandBlue else TextSecondary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
+                            Icon(Icons.Rounded.Checklist, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("تحديد متعدد", fontSize = 11.5.sp, color = TextPrimary)
                         }
                     }
                 }
@@ -1367,7 +1243,7 @@ fun JobsScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val selJobs = visibleJobs.filter { it.id in selectedIds }
+                        val selJobs = jobs.filter { it.id in selectedIds }
                         val hasActiveCloud = selJobs.any { !it.isLocal && (it.status == "running" || it.status == "queued") }
                         val hasActiveAny = selJobs.any { it.status == "running" || it.status == "queued" }
                         val hasResumable = selJobs.any { !it.isLocal && (it.status == "paused" || it.status == "failed") }
@@ -1442,9 +1318,9 @@ fun JobsScreen(
             }
         }
 
-        val queuedCloudCount = cloudJobs.count { it.status == "queued" && !it.isLocal }
-        val runningCloudCount = cloudJobs.count { it.status == "running" && !it.isLocal }
-        if (activeScope == "cloud" && queuedCloudCount > 0 && runningCloudCount == 0 && !selectionMode) {
+        val queuedCloudCount = jobs.count { it.status == "queued" && !it.id.startsWith("local_") }
+        val runningCloudCount = jobs.count { it.status == "running" && !it.id.startsWith("local_") }
+        if (queuedCloudCount > 0 && runningCloudCount == 0 && !selectionMode) {
             item(key = "cloud_wake_bar") {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -1496,53 +1372,22 @@ fun JobsScreen(
                 }
             }
         }
-
-        if (visibleJobs.isEmpty()) {
-            item(key = "scoped_empty") {
-                RefinedCard {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(
-                            if (activeScope == "phone") Icons.Rounded.PhoneAndroid else Icons.Rounded.CloudQueue,
-                            contentDescription = null,
-                            tint = TextMuted,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            when {
-                                scopedJobs.isEmpty() && activeScope == "phone" -> "لا توجد تنزيلات إلى الهاتف حالياً"
-                                scopedJobs.isEmpty() -> "لا توجد عمليات درايف أو تليجرام حالياً"
-                                else -> "لا توجد عمليات مطابقة لهذا الفلتر"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
-                        )
-                    }
-                }
-            }
-        } else {
-            items(visibleJobs, key = { it.id }) { job ->
-                val isSelected = job.id in selectedIds
-                JobRowCard(
-                    job = job,
-                    selectionMode = selectionMode,
-                    selected = isSelected,
-                    onToggleSelect = {
-                        if (!selectionMode) selectionMode = true
-                        selectedIds = if (isSelected) selectedIds - job.id else selectedIds + job.id
-                    },
-                    onAction = onAction,
-                    onDelete = onDelete,
-                    onPlay = { playingJob = job },
-                    onPushToDrive = { onPushToDrive(job) },
-                    onPushToTelegram = { onPushToTelegram(job) }
-                )
-            }
+        items(jobs, key = { it.id }) { job ->
+            val isSelected = job.id in selectedIds
+            JobRowCard(
+                job = job,
+                selectionMode = selectionMode,
+                selected = isSelected,
+                onToggleSelect = {
+                    if (!selectionMode) selectionMode = true
+                    selectedIds = if (isSelected) selectedIds - job.id else selectedIds + job.id
+                },
+                onAction = onAction,
+                onDelete = onDelete,
+                onPlay = { playingJob = job },
+                onPushToDrive = { onPushToDrive(job) },
+                onPushToTelegram = { onPushToTelegram(job) }
+            )
         }
     }
 }
@@ -1665,11 +1510,10 @@ private fun JobRowCard(
                                 fontWeight = FontWeight.Medium
                             )
                         }
-                        val displayBytes = if (job.totalBytes > 0L) job.totalBytes else job.bytesTransferred
-                        if (displayBytes > 0L && job.status != "running" && job.status != "paused") {
+                        if (job.totalBytes > 0L && job.status != "running" && job.status != "completed") {
                             Text("•", fontSize = 10.sp, color = TextMuted)
                             Text(
-                                ArabicText.formatBytes(displayBytes),
+                                ArabicText.formatBytes(job.totalBytes),
                                 fontSize = 10.sp,
                                 color = TextSecondary
                             )
@@ -1697,7 +1541,7 @@ private fun JobRowCard(
                     color = statusColor.copy(alpha = 0.14f)
                 ) {
                     Text(
-                        if (job.status == "running") "\u200E$pct%" else ArabicText.statusLabel(job.status, job.destination),
+                        if (job.status == "running") "$pct%" else ArabicText.statusLabel(job.status, job.destination),
                         color = statusColor,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1767,12 +1611,6 @@ private fun JobRowCard(
                                 text = { Text(ArabicText.BTN_RESUME, color = TextPrimary, fontSize = 12.5.sp) },
                                 onClick = { menuOpen = false; onAction(job.id, "resume") }
                             )
-                        } else if (job.isLocal && (job.status == "failed" || job.status == "cancelled")) {
-                            DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Rounded.Refresh, null, tint = BrandTeal, modifier = Modifier.size(18.dp)) },
-                                text = { Text("إعادة المحاولة", color = TextPrimary, fontSize = 12.5.sp) },
-                                onClick = { menuOpen = false; onAction(job.id, "retry") }
-                            )
                         }
                         DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = StatusRed, modifier = Modifier.size(18.dp)) },
@@ -1783,7 +1621,7 @@ private fun JobRowCard(
                 }
             }
 
-            if (job.status == "running" || job.status == "paused") {
+            if (job.status == "running" || job.status == "paused" || job.status == "completed") {
                 Spacer(Modifier.height(6.dp))
                 LinearProgressIndicator(
                     progress = { job.progressFraction },
@@ -1805,7 +1643,7 @@ private fun JobRowCard(
                         job.bytesTransferred > 0L -> ArabicText.formatBytes(job.bytesTransferred)
                         else -> "0 ك.ب"
                     }
-                    Text("$sizeLabel (\u200E$pct%)", fontSize = 10.5.sp, color = TextSecondary)
+                    Text("$sizeLabel ($pct%)", fontSize = 10.5.sp, color = TextSecondary)
                     if (job.speedBps > 0L && job.status == "running") {
                         Text("${ArabicText.formatBytes(job.speedBps)}/ث", fontSize = 10.5.sp, color = BrandTeal, fontWeight = FontWeight.Medium)
                     }
@@ -2193,9 +2031,7 @@ fun DriveFoldersScreen(
                             Text(
                                 if (openFolder != null) "مجلد فرعي جديد..." else ArabicText.BTN_NEW_FOLDER,
                                 fontSize = 12.5.sp,
-                                color = TextMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = TextMuted
                             )
                         },
                         singleLine = true,
@@ -2204,9 +2040,7 @@ fun DriveFoldersScreen(
                             focusedBorderColor = AccentPillBorder,
                             unfocusedBorderColor = CardBorder,
                             focusedContainerColor = CardElevated,
-                            unfocusedContainerColor = CardElevated,
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary
+                            unfocusedContainerColor = CardElevated
                         ),
                         modifier = Modifier.weight(1f)
                     )
@@ -2218,24 +2052,14 @@ fun DriveFoldersScreen(
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = AccentPillBg, contentColor = BrandBlue),
                         border = BorderStroke(1.dp, AccentPillBorder),
-                        contentPadding = PaddingValues(horizontal = 14.dp),
-                        modifier = Modifier.height(52.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier.height(46.dp)
                     ) {
-                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(19.dp))
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                     if (openFolder == null) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = CardElevated,
-                            border = BorderStroke(1.dp, CardBorder),
-                            modifier = Modifier
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onRefresh() }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(19.dp))
-                            }
+                        IconButton(onClick = onRefresh, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TextMuted, modifier = Modifier.size(19.dp))
                         }
                     }
                 }
@@ -2290,21 +2114,13 @@ fun DriveFoldersScreen(
                         .padding(3.dp),
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    val sorts = if (openFolder != null) {
-                        listOf(
-                            "date_desc" to "الأحدث",
-                            "name_asc" to "الاسم",
-                            "size_desc" to "الحجم"
-                        )
-                    } else {
-                        listOf(
-                            "date_desc" to "الأحدث",
-                            "name_asc" to "الاسم"
-                        )
-                    }
-                    val effectiveSort = if (openFolder == null && state.driveSort == "size_desc") "date_desc" else state.driveSort
+                    val sorts = listOf(
+                        "date_desc" to "الأحدث",
+                        "name_asc" to "الاسم",
+                        "size_desc" to "الحجم"
+                    )
                     sorts.forEach { (key, label) ->
-                        val active = effectiveSort == key
+                        val active = state.driveSort == key
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -2679,7 +2495,6 @@ fun SettingsScreen(
 ) {
     var memberEmail by remember { mutableStateOf("") }
     var serverUrlInput by remember(state.serverUrl) { mutableStateOf(state.serverUrl) }
-    var showAdvancedServer by remember { mutableStateOf(state.serverUrl.isBlank()) }
     var showYoutubeSetup by remember { mutableStateOf(false) }
     var showWebLogin by remember { mutableStateOf(false) }
     var webLoginUrl by remember { mutableStateOf("https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fm.youtube.com%2F") }
@@ -2901,53 +2716,39 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    StatusDotLabel(if (state.serverOnline) "البوابة متصلة" else "البوابة غير متصلة", state.serverOnline)
-                    TextButton(
-                        onClick = { showAdvancedServer = !showAdvancedServer },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier.height(28.dp)
-                    ) {
-                        Text(
-                            if (showAdvancedServer) "إخفاء" else "تعديل الرابط",
-                            fontSize = 11.5.sp,
-                            color = BrandBlue
-                        )
-                    }
+                    Text("عنوان البوابة", style = MaterialTheme.typography.bodyMedium)
+                    StatusDotLabel(if (state.serverOnline) "متصل" else "غير متصل", state.serverOnline)
                 }
-                if (showAdvancedServer) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = serverUrlInput,
+                        onValueChange = { serverUrlInput = it },
+                        placeholder = { Text("https://tel-drive-botapp.vercel.app", fontSize = 11.5.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = AccentPillBorder,
+                            unfocusedBorderColor = CardBorder,
+                            focusedContainerColor = CardElevated,
+                            unfocusedContainerColor = CardElevated
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { onSaveServerUrl(serverUrlInput) },
+                        enabled = !state.isBusy,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentPillBg, contentColor = BrandBlue),
+                        border = BorderStroke(1.dp, AccentPillBorder),
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        modifier = Modifier.height(46.dp)
                     ) {
-                        OutlinedTextField(
-                            value = serverUrlInput,
-                            onValueChange = { serverUrlInput = it },
-                            placeholder = { Text("https://tel-drive-botapp.vercel.app", fontSize = 11.5.sp, color = TextMuted) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AccentPillBorder,
-                                unfocusedBorderColor = CardBorder,
-                                focusedContainerColor = CardElevated,
-                                unfocusedContainerColor = CardElevated,
-                                focusedTextColor = TextPrimary,
-                                unfocusedTextColor = TextPrimary
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = { onSaveServerUrl(serverUrlInput) },
-                            enabled = !state.isBusy,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentPillBg, contentColor = BrandBlue),
-                            border = BorderStroke(1.dp, AccentPillBorder),
-                            contentPadding = PaddingValues(horizontal = 14.dp),
-                            modifier = Modifier.height(52.dp)
-                        ) {
-                            Text("حفظ", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
+                        Text("حفظ", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -3106,9 +2907,7 @@ fun SettingsScreen(
                                 focusedBorderColor = AccentPillBorder,
                                 unfocusedBorderColor = CardBorder,
                                 focusedContainerColor = CardElevated,
-                                unfocusedContainerColor = CardElevated,
-                                focusedTextColor = TextPrimary,
-                                unfocusedTextColor = TextPrimary
+                                unfocusedContainerColor = CardElevated
                             ),
                             modifier = Modifier.weight(1f)
                         )
@@ -3124,7 +2923,7 @@ fun SettingsScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = AccentPillBg, contentColor = BrandBlue),
                             border = BorderStroke(1.dp, AccentPillBorder),
                             contentPadding = PaddingValues(horizontal = 14.dp),
-                            modifier = Modifier.height(52.dp)
+                            modifier = Modifier.height(46.dp)
                         ) {
                             Text(ArabicText.BTN_ADD, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                         }

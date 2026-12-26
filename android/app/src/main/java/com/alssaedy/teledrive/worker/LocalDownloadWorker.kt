@@ -59,6 +59,8 @@ class LocalDownloadWorker(
         val mimeType = inputData.getString(KEY_MIME_TYPE) ?: "application/octet-stream"
         val expectedBytes = inputData.getLong(KEY_TOTAL_BYTES, 0L)
         val authToken = inputData.getString(KEY_AUTH_TOKEN)
+        val cookie = inputData.getString(KEY_COOKIE)
+        val referer = inputData.getString(KEY_REFERER)
         val userAgent = inputData.getString(KEY_USER_AGENT)
             ?: "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
@@ -73,9 +75,9 @@ class LocalDownloadWorker(
                 res
             }
         } else {
-            val res = downloadSingleStream(url, fileName, mimeType, expectedBytes, authToken, userAgent)
+            val res = downloadSingleStream(url, fileName, mimeType, expectedBytes, authToken, userAgent, cookie, referer)
             if (res is Result.Failure && !fallbackUrl.isNullOrBlank() && !isStopped) {
-                downloadSingleStream(fallbackUrl, fileName, mimeType, expectedBytes, null, userAgent)
+                downloadSingleStream(fallbackUrl, fileName, mimeType, expectedBytes, null, userAgent, cookie, referer)
             } else {
                 res
             }
@@ -335,7 +337,9 @@ class LocalDownloadWorker(
         mimeType: String,
         expectedBytes: Long,
         authToken: String?,
-        userAgent: String
+        userAgent: String,
+        cookie: String? = null,
+        referer: String? = null
     ): Result {
         var createdUri: Uri? = null
         val resolver = applicationContext.contentResolver
@@ -355,6 +359,12 @@ class LocalDownloadWorker(
             }
             if (!authToken.isNullOrBlank()) {
                 reqBuilder.header("Authorization", "Bearer $authToken")
+            }
+            if (!cookie.isNullOrBlank()) {
+                reqBuilder.header("Cookie", cookie)
+            }
+            if (!referer.isNullOrBlank()) {
+                reqBuilder.header("Referer", referer)
             }
 
             client.newCall(reqBuilder.build()).execute().use { response ->
@@ -552,6 +562,8 @@ class LocalDownloadWorker(
         const val KEY_SAVED_URI = "saved_uri"
         const val KEY_MIME_TYPE = "mime_type"
         const val KEY_AUTH_TOKEN = "auth_token"
+        const val KEY_COOKIE = "cookie"
+        const val KEY_REFERER = "referer"
         const val KEY_USER_AGENT = "user_agent"
         const val KEY_TOTAL_BYTES = "total_bytes"
         const val KEY_CLEANUP_CLOUD_JOB_ID = "cleanup_cloud_job_id"
