@@ -460,6 +460,7 @@ class LocalDownloadWorker(
                         .putLong(KEY_PROG_BYTES, copied)
                         .putLong(KEY_PROG_TOTAL, finalTotal)
                         .putInt(KEY_PROG_PERCENT, 100)
+                        .putString(KEY_CLEANUP_CLOUD_JOB_ID, inputData.getString(KEY_CLEANUP_CLOUD_JOB_ID).orEmpty())
                         .build()
                 )
             }

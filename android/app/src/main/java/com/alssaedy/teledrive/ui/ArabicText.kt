@@ -8,6 +8,7 @@ import java.util.Locale
 object ArabicText {
     // شريط التنقل السفلي (4 أيقونات ثابتة)
     const val NAV_HOME = "الرئيسية"
+    const val NAV_BROWSER = "المتصفح"
     const val NAV_JOBS = "العمليات"
     const val NAV_DRIVE = "درايف"
     const val NAV_SETTINGS = "الإعدادات"

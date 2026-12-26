@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -31,8 +32,11 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.lifecycle.lifecycleScope
 import com.alssaedy.teledrive.ui.*
+import com.alssaedy.teledrive.ui.theme.AccentPillBg
+import com.alssaedy.teledrive.ui.theme.BrandBlue
 import com.alssaedy.teledrive.ui.theme.CardDark
 import com.alssaedy.teledrive.ui.theme.TeleDriveTheme
+import com.alssaedy.teledrive.ui.theme.TextMuted
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
@@ -46,6 +50,7 @@ import kotlinx.coroutines.tasks.await
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
+    private val browserController: SmartBrowserStateHolder by lazy { SmartBrowserStateHolder(applicationContext) }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -78,6 +83,14 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    val filePickerLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.OpenDocument()
+                    ) { uri ->
+                        if (uri != null) {
+                            viewModel.uploadPickedLocalFile(uri)
+                        }
+                    }
+
                     val launchDriveAuthorization: () -> Unit = {
                         startBrowserGoogleAuth()
                     }
@@ -97,9 +110,7 @@ class MainActivity : ComponentActivity() {
                             onPreviewMode = { viewModel.enterPreviewMode() }
                         )
                     } else {
-                        var activeTab by remember { mutableIntStateOf(0) }
-                        var showSmartBrowser by remember { mutableStateOf(false) }
-                        var smartBrowserInitialUrl by remember { mutableStateOf("") }
+                        var activeTab by rememberSaveable { mutableIntStateOf(0) }
                         Scaffold(
                             snackbarHost = {
                                 SnackbarHost(snackbarHostState) { data ->
@@ -114,16 +125,24 @@ class MainActivity : ComponentActivity() {
                                 NavigationBar(containerColor = CardDark, tonalElevation = 0.dp) {
                                     val tabs = listOf(
                                         Triple(0, ArabicText.NAV_HOME, Icons.Rounded.Home),
-                                        Triple(1, ArabicText.NAV_JOBS, Icons.Rounded.Sync),
-                                        Triple(2, ArabicText.NAV_DRIVE, Icons.Rounded.Folder),
-                                        Triple(3, ArabicText.NAV_SETTINGS, Icons.Rounded.Settings)
+                                        Triple(1, ArabicText.NAV_BROWSER, Icons.Rounded.Public),
+                                        Triple(2, ArabicText.NAV_JOBS, Icons.Rounded.Sync),
+                                        Triple(3, ArabicText.NAV_DRIVE, Icons.Rounded.Folder),
+                                        Triple(4, ArabicText.NAV_SETTINGS, Icons.Rounded.Settings)
                                     )
                                     tabs.forEach { (index, label, icon) ->
                                         NavigationBarItem(
                                             selected = activeTab == index,
-                                            onClick = { activeTab = index; if (index == 3) viewModel.checkServerHealth() },
+                                            onClick = { activeTab = index; if (index == 4) viewModel.checkServerHealth() },
                                             icon = { Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp)) },
-                                            label = { Text(label, fontSize = 11.sp) }
+                                            label = { Text(label, fontSize = 10.sp, maxLines = 1) },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = BrandBlue,
+                                                selectedTextColor = BrandBlue,
+                                                indicatorColor = AccentPillBg,
+                                                unselectedIconColor = TextMuted,
+                                                unselectedTextColor = TextMuted
+                                            )
                                         )
                                     }
                                 }
@@ -142,14 +161,17 @@ class MainActivity : ComponentActivity() {
                                         onSelectAllPlaylist = viewModel::selectAllPlaylistItems,
                                         onClearPlaylist = viewModel::clearPlaylistSelection,
                                         onTogglePlaylistSubfolder = viewModel::setCreatePlaylistSubfolder,
+                                        onPickLocalFile = { filePickerLauncher.launch(arrayOf("*/*")) },
                                         onInspect = { viewModel.inspectUrl(false) },
-                                        onStart = viewModel::startTransfer,
-                                        onOpenSmartBrowser = { initial ->
-                                            smartBrowserInitialUrl = initial
-                                            showSmartBrowser = true
+                                        onStart = viewModel::startTransfer
+                                    )
+                                    1 -> SmartBrowserScreen(
+                                        controller = browserController,
+                                        onTransferDetected = { item, dest ->
+                                            viewModel.startBrowserMediaTransfer(item, dest)
                                         }
                                     )
-                                    1 -> JobsScreen(
+                                    2 -> JobsScreen(
                                         jobs = state.jobs,
                                         onAction = viewModel::performJobAction,
                                         onDelete = viewModel::deleteJob,
@@ -159,7 +181,7 @@ class MainActivity : ComponentActivity() {
                                         onPushToDrive = { viewModel.pushLocalJobToDrive(it) },
                                         onPushToTelegram = viewModel::pushLocalJobToTelegram
                                     )
-                                    2 -> DriveFoldersScreen(
+                                    3 -> DriveFoldersScreen(
                                         state = state,
                                         onRefresh = viewModel::refreshCurrentDriveFolder,
                                         onCreateFolder = viewModel::createFolder,
@@ -184,7 +206,7 @@ class MainActivity : ComponentActivity() {
                                         onDeleteItem = viewModel::deleteDriveItem,
                                         onLinkDrive = launchDriveAuthorization
                                     )
-                                    3 -> SettingsScreen(
+                                    4 -> SettingsScreen(
                                         state = state,
                                         onSaveServerUrl = viewModel::saveServerUrl,
                                         onLinkDrive = launchDriveAuthorization,
@@ -210,15 +232,6 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        if (showSmartBrowser) {
-                            SmartMediaBrowserDialog(
-                                initialUrl = smartBrowserInitialUrl,
-                                onDismiss = { showSmartBrowser = false },
-                                onTransferDetected = { item, dest ->
-                                    viewModel.startBrowserMediaTransfer(item, dest)
-                                }
-                            )
-                        }
                     }
                 }
             }
@@ -228,6 +241,21 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshOnResume()
+    }
+
+    override fun onPause() {
+        browserController.persistOnPause()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        browserController.persistOnPause()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        browserController.destroyWebView()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
