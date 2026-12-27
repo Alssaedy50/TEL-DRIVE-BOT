@@ -11,20 +11,24 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Lightweight zero-dependency DNS-over-HTTPS (DoH over port 443) resolver
- * with in-memory TTL cache and automatic fallback to system DNS.
- * Works reliably on networks that block/throttle port 853 (DoT) or stall port 53.
+ * with short TTL cache, bad-route invalidation, and automatic fallback to system DNS.
  */
 object NaqelDns : Dns {
-    private const val CACHE_TTL_MS = 10 * 60 * 1000L
+    private const val CACHE_TTL_MS = 3 * 60 * 1000L
 
     private val cache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
 
     private val dohClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(3000, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
+    }
+
+    fun invalidate(hostname: String) {
+        val host = hostname.trim().lowercase()
+        if (host.isNotEmpty()) cache.remove(host)
     }
 
     private fun isIpLiteral(host: String): Boolean {
@@ -49,6 +53,7 @@ object NaqelDns : Dns {
 
         val dohResult = resolveViaDoh("https://8.8.8.8/resolve", host)
             ?: resolveViaDoh("https://1.1.1.1/dns-query", host)
+            ?: resolveViaDoh("https://8.8.4.4/resolve", host)
 
         if (!dohResult.isNullOrEmpty()) {
             cache[host] = now to dohResult
@@ -75,7 +80,6 @@ object NaqelDns : Dns {
                 val ips = ArrayList<InetAddress>()
                 for (i in 0 until answers.length()) {
                     val item = answers.optJSONObject(i) ?: continue
-                    // Type 1 = A (IPv4)
                     if (item.optInt("type") == 1) {
                         val ip = item.optString("data").trim()
                         if (isIpLiteral(ip)) {

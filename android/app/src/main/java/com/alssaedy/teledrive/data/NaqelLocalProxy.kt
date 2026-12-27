@@ -102,8 +102,9 @@ object NaqelLocalProxy {
     private fun handleClient(client: Socket) {
         var remote: Socket? = null
         try {
-            client.soTimeout = 30_000
+            client.soTimeout = 15_000
             client.tcpNoDelay = true
+            client.keepAlive = true
             val clientIn = BufferedInputStream(client.getInputStream(), 16 * 1024)
             val clientOut = client.getOutputStream()
 
@@ -130,6 +131,9 @@ object NaqelLocalProxy {
                 }
                 clientOut.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
                 clientOut.flush()
+                // Clear read timeouts once the HTTPS tunnel is live so keep-alive HTTP/2 streams never drop while idle
+                client.soTimeout = 0
+                remote.soTimeout = 0
 
                 val remoteIn = remote.getInputStream()
                 val remoteOut = remote.getOutputStream()
@@ -180,6 +184,8 @@ object NaqelLocalProxy {
                 }
                 rewritten.append("\r\n")
 
+                client.soTimeout = 0
+                remote.soTimeout = 0
                 val remoteOut = remote.getOutputStream()
                 val remoteIn = remote.getInputStream()
                 remoteOut.write(rewritten.toString().toByteArray(Charsets.ISO_8859_1))
@@ -316,14 +322,34 @@ object NaqelLocalProxy {
     }
 
     private fun connectViaDoh(host: String, port: Int): Socket? {
-        val addresses = runCatching { NaqelDns.lookup(host) }.getOrNull()
-        if (addresses.isNullOrEmpty()) return null
-        for (addr in addresses.take(3)) {
+        val addresses = runCatching { NaqelDns.lookup(host) }.getOrNull().orEmpty()
+        var failedAny = false
+        for (addr in addresses.take(4)) {
             val s = Socket()
             try {
                 s.tcpNoDelay = true
-                s.soTimeout = 30_000
-                s.connect(InetSocketAddress(addr, port), 10_000)
+                s.keepAlive = true
+                s.soTimeout = 15_000
+                s.connect(InetSocketAddress(addr, port), 4_500)
+                return s
+            } catch (_: Exception) {
+                failedAny = true
+                runCatching { s.close() }
+            }
+        }
+        if (failedAny) {
+            NaqelDns.invalidate(host)
+        }
+        // Last-resort fallback to system DNS if DoH IPs timed out
+        val sysAddrs = runCatching { InetAddress.getAllByName(host).toList() }.getOrNull().orEmpty()
+        for (addr in sysAddrs.take(2)) {
+            if (addresses.contains(addr)) continue
+            val s = Socket()
+            try {
+                s.tcpNoDelay = true
+                s.keepAlive = true
+                s.soTimeout = 15_000
+                s.connect(InetSocketAddress(addr, port), 4_500)
                 return s
             } catch (_: Exception) {
                 runCatching { s.close() }

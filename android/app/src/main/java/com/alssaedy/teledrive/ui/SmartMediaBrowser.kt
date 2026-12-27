@@ -1273,7 +1273,7 @@ fun SmartBrowserScreen(
                         expanded = showOptionsMenu,
                         onDismissRequest = { showOptionsMenu = false },
                         containerColor = CardDark,
-                        modifier = Modifier.width(250.dp)
+                        modifier = Modifier.width(282.dp)
                     ) {
                         // Top Quick Navigation Row (Back / Forward / Reload / Bookmark / Chrome)
                         Row(
@@ -1359,52 +1359,55 @@ fun SmartBrowserScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Icon(Icons.Rounded.FormatSize, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(17.dp))
+                            Text(
+                                "حجم الصفحة",
+                                fontSize = 12.sp,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Rounded.FormatSize, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(17.dp))
-                                Text("حجم الصفحة والخط", fontSize = 12.sp, color = TextPrimary)
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
                                     color = SurfaceDark,
                                     border = BorderStroke(1.dp, CardBorder),
                                     modifier = Modifier
-                                        .size(26.dp)
+                                        .size(28.dp)
                                         .clickable { controller.zoomOut() }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Rounded.Remove, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Rounded.Remove, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
                                     }
                                 }
                                 Text(
                                     "${controller.pageZoom}%",
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (controller.pageZoom == 100) TextSecondary else BrandBlue,
+                                    maxLines = 1,
                                     modifier = Modifier
                                         .clickable { controller.resetZoom() }
-                                        .padding(horizontal = 4.dp)
+                                        .padding(horizontal = 2.dp)
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
                                     color = SurfaceDark,
                                     border = BorderStroke(1.dp, CardBorder),
                                     modifier = Modifier
-                                        .size(26.dp)
+                                        .size(28.dp)
                                         .clickable { controller.zoomIn() }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Rounded.Add, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Rounded.Add, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }
@@ -1501,7 +1504,7 @@ fun SmartBrowserScreen(
 
                         // Custom Proxy Settings (HTTP / SOCKS5)
                         DropdownMenuItem(
-                            text = { Text("إعدادات الوكيل (HTTP / SOCKS5)", fontSize = 12.5.sp, color = TextPrimary) },
+                            text = { Text("وكيل مخصص (HTTP/SOCKS5)", fontSize = 12.5.sp, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             leadingIcon = {
                                 Icon(
                                     Icons.Rounded.Tune,
@@ -1803,19 +1806,21 @@ fun SmartBrowserScreen(
                                         },
                                         shape = RoundedCornerShape(10.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.Black),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         modifier = Modifier.weight(1f).height(40.dp)
                                     ) {
-                                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text("فتح عبر Chrome", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("فتح في Chrome", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                     }
                                     OutlinedButton(
                                         onClick = { controller.reload() },
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(1.dp, CardBorder),
-                                        modifier = Modifier.height(40.dp)
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f).height(40.dp)
                                     ) {
-                                        Text("إعادة المحاولة", fontSize = 12.sp, color = TextPrimary)
+                                        Text("إعادة المحاولة", fontSize = 11.5.sp, color = TextPrimary, maxLines = 1)
                                     }
                                 }
                                 Row(
@@ -1829,21 +1834,23 @@ fun SmartBrowserScreen(
                                         },
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.55f)),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         modifier = Modifier.weight(1f).height(40.dp)
                                     ) {
-                                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text("نقل الرابط سحابياً", fontSize = 11.5.sp, color = BrandBlue, fontWeight = FontWeight.SemiBold)
+                                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("نقل سحابي", fontSize = 11.5.sp, color = BrandBlue, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                     }
                                     OutlinedButton(
                                         onClick = { controller.showProxyDialog = true },
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(1.dp, StatusGreen.copy(alpha = 0.55f)),
-                                        modifier = Modifier.height(40.dp)
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f).height(40.dp)
                                     ) {
                                         Icon(Icons.Rounded.Tune, contentDescription = null, tint = StatusGreen, modifier = Modifier.size(15.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("وكيل مخصص", fontSize = 11.5.sp, color = StatusGreen)
+                                        Text("وكيل مخصص", fontSize = 11.5.sp, color = StatusGreen, maxLines = 1)
                                     }
                                 }
                             }
