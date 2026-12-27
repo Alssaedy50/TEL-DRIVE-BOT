@@ -728,18 +728,14 @@ class SmartBrowserStateHolder(appContext: Context) {
                 val ext = guessed.substringAfterLast('.', "mp4").lowercase(Locale.US)
                 val mime = mimetype.orEmpty().ifBlank { "video/mp4" }
                 post {
-                    if (dlUrl.startsWith("blob:", ignoreCase = true)) {
-                        captureBlobUrl(dlUrl, guessed, mime, "phone")
-                    } else {
-                        registerCandidate(
-                            rawUrl = dlUrl,
-                            extHint = ext,
-                            mimeHint = mime,
-                            sizeHint = contentLength.coerceAtLeast(0L),
-                            explicitName = guessed
-                        )
-                        showDetectedSheet = true
-                    }
+                    registerCandidate(
+                        rawUrl = dlUrl,
+                        extHint = ext,
+                        mimeHint = mime,
+                        sizeHint = contentLength.coerceAtLeast(0L),
+                        explicitName = guessed
+                    )
+                    showDetectedSheet = true
                 }
             }
         }
