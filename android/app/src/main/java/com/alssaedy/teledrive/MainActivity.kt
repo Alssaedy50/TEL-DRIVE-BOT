@@ -171,7 +171,12 @@ class MainActivity : ComponentActivity() {
                                             viewModel.startBrowserMediaTransfer(item, dest)
                                         },
                                         onBlobFileSaved = viewModel::handleSavedBlobTransfer,
-                                        onStatusMessage = viewModel::showMessage
+                                        onStatusMessage = viewModel::showMessage,
+                                        onSendPageToCloud = { pageUrl ->
+                                            viewModel.setInputUrl(pageUrl)
+                                            activeTab = 0
+                                            viewModel.inspectUrl(false)
+                                        }
                                     )
                                     2 -> JobsScreen(
                                         jobs = state.jobs,

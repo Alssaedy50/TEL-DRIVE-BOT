@@ -57,6 +57,9 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -111,6 +114,11 @@ private const val KEY_LAST_URL = "last_url"
 private const val KEY_LAST_TITLE = "last_title"
 private const val KEY_DESKTOP_MODE = "desktop_mode"
 private const val KEY_SMART_BYPASS = "smart_bypass_enabled"
+private const val KEY_PROXY_MODE = "proxy_mode"
+private const val KEY_PROXY_HOST = "proxy_host"
+private const val KEY_PROXY_PORT = "proxy_port"
+private const val KEY_PROXY_USER = "proxy_user"
+private const val KEY_PROXY_PASS = "proxy_pass"
 private const val KEY_DETECTED_JSON = "detected_json"
 private const val KEY_TABS_JSON = "tabs_json"
 private const val KEY_ACTIVE_TAB_ID = "active_tab_id"
@@ -297,6 +305,12 @@ class SmartBrowserStateHolder(appContext: Context) {
     var canGoForward by mutableStateOf(false)
     var desktopMode by mutableStateOf(prefs.getBoolean(KEY_DESKTOP_MODE, false))
     var smartBypassEnabled by mutableStateOf(prefs.getBoolean(KEY_SMART_BYPASS, true))
+    var proxyMode by mutableStateOf(prefs.getString(KEY_PROXY_MODE, "direct").orEmpty().ifBlank { "direct" })
+    var proxyHost by mutableStateOf(prefs.getString(KEY_PROXY_HOST, "").orEmpty())
+    var proxyPort by mutableStateOf(prefs.getString(KEY_PROXY_PORT, "").orEmpty())
+    var proxyUser by mutableStateOf(prefs.getString(KEY_PROXY_USER, "").orEmpty())
+    var proxyPass by mutableStateOf(prefs.getString(KEY_PROXY_PASS, "").orEmpty())
+    var showProxyDialog by mutableStateOf(false)
 
     var detectedItems by mutableStateOf<List<DetectedMediaItem>>(loadSavedDetected())
     var bookmarks by mutableStateOf<List<BrowserBookmark>>(loadSavedBookmarks())
@@ -317,8 +331,24 @@ class SmartBrowserStateHolder(appContext: Context) {
         applyProxyState()
     }
 
+    fun isCustomProxyActive(): Boolean =
+        smartBypassEnabled && proxyMode in setOf("http", "socks5") && proxyHost.isNotBlank() && (proxyPort.toIntOrNull() ?: 0) in 1..65535
+
+    fun proxyBadgeLabel(): String = when {
+        !smartBypassEnabled -> "عبور ذكي"
+        isCustomProxyActive() -> "وكيل ${proxyMode.uppercase(Locale.US)}"
+        else -> "عبور ذكي"
+    }
+
     fun applyProxyState() {
         runCatching {
+            NaqelLocalProxy.configureUpstream(
+                mode = proxyMode,
+                host = proxyHost,
+                port = proxyPort.toIntOrNull() ?: 0,
+                user = proxyUser,
+                pass = proxyPass
+            )
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return
             if (smartBypassEnabled) {
                 val port = NaqelLocalProxy.ensureStarted()
@@ -336,12 +366,54 @@ class SmartBrowserStateHolder(appContext: Context) {
         }
     }
 
+    fun saveProxySettings(mode: String, host: String, portStr: String, user: String, pass: String) {
+        val cleanMode = mode.trim().lowercase(Locale.US)
+        val cleanHost = host.trim()
+        val cleanPortStr = portStr.trim()
+        val parsedPort = cleanPortStr.toIntOrNull() ?: 0
+        if (cleanMode in setOf("http", "socks5")) {
+            if (cleanHost.isBlank() || parsedPort !in 1..65535) {
+                onStatusMessageCallback?.invoke("أدخل عنوان المضيف والمنفذ الصحيح (1 إلى 65535).")
+                return
+            }
+        }
+        proxyMode = if (cleanMode in setOf("http", "socks5")) cleanMode else "direct"
+        proxyHost = cleanHost
+        proxyPort = if (parsedPort in 1..65535) parsedPort.toString() else ""
+        proxyUser = user.trim()
+        proxyPass = pass
+        smartBypassEnabled = true
+        prefs.edit()
+            .putBoolean(KEY_SMART_BYPASS, true)
+            .putString(KEY_PROXY_MODE, proxyMode)
+            .putString(KEY_PROXY_HOST, proxyHost)
+            .putString(KEY_PROXY_PORT, proxyPort)
+            .putString(KEY_PROXY_USER, proxyUser)
+            .putString(KEY_PROXY_PASS, proxyPass)
+            .apply()
+        applyProxyState()
+        showProxyDialog = false
+        onStatusMessageCallback?.invoke(
+            if (proxyMode == "direct") "تم تفعيل العبور الذكي المدمج (DoH + تجزئة TLS)."
+            else "تم تفعيل وكيل ${proxyMode.uppercase(Locale.US)} داخل المتصفح فقط."
+        )
+        val active = activeRecord()
+        if (active.url.isNotBlank()) {
+            pageError = null
+            active.webView?.reload()
+        }
+    }
+
     fun toggleSmartBypass() {
         smartBypassEnabled = !smartBypassEnabled
         prefs.edit().putBoolean(KEY_SMART_BYPASS, smartBypassEnabled).apply()
         applyProxyState()
         onStatusMessageCallback?.invoke(
-            if (smartBypassEnabled) "تم تفعيل العبور الذكي (DoH + تجزئة TLS)." else "تم إيقاف العبور الذكي."
+            when {
+                !smartBypassEnabled -> "تم إيقاف العبور الذكي والوكيل."
+                isCustomProxyActive() -> "تم تفعيل وكيل ${proxyMode.uppercase(Locale.US)} داخل المتصفح فقط."
+                else -> "تم تفعيل العبور الذكي (DoH + تجزئة TLS)."
+            }
         )
         val active = activeRecord()
         if (active.url.isNotBlank()) {
@@ -975,7 +1047,8 @@ fun SmartBrowserScreen(
     controller: SmartBrowserStateHolder,
     onTransferDetected: (DetectedMediaItem, String) -> Unit,
     onBlobFileSaved: (savedUri: String, fileName: String, mimeType: String, sizeBytes: Long, destination: String) -> Unit,
-    onStatusMessage: (String) -> Unit
+    onStatusMessage: (String) -> Unit,
+    onSendPageToCloud: (String) -> Unit = {}
 ) {
     val ctx = LocalContext.current
 
@@ -985,8 +1058,9 @@ fun SmartBrowserScreen(
         onDispose { }
     }
 
-    BackHandler(enabled = controller.showDetectedSheet || controller.showTabsSheet || controller.currentUrl.isNotBlank()) {
+    BackHandler(enabled = controller.showProxyDialog || controller.showDetectedSheet || controller.showTabsSheet || controller.currentUrl.isNotBlank()) {
         when {
+            controller.showProxyDialog -> controller.showProxyDialog = false
             controller.showDetectedSheet -> controller.showDetectedSheet = false
             controller.showTabsSheet -> controller.showTabsSheet = false
             else -> controller.goBack()
@@ -1172,6 +1246,34 @@ fun SmartBrowserScreen(
                     }
                     Surface(
                         shape = RoundedCornerShape(7.dp),
+                        color = BrandBlue.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.55f)),
+                        modifier = Modifier.clickable {
+                            val target = controller.currentUrl
+                            if (target.startsWith("http")) onSendPageToCloud(target)
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.CloudUpload,
+                                contentDescription = null,
+                                tint = BrandBlue,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                "نقل سحابي",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = BrandBlue
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
                         color = if (controller.smartBypassEnabled) StatusGreen.copy(alpha = 0.16f) else SurfaceDark,
                         border = BorderStroke(1.dp, if (controller.smartBypassEnabled) StatusGreen.copy(alpha = 0.65f) else CardBorder),
                         modifier = Modifier.clickable { controller.toggleSmartBypass() }
@@ -1188,11 +1290,22 @@ fun SmartBrowserScreen(
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                "عبور ذكي",
+                                controller.proxyBadgeLabel(),
                                 fontSize = 10.5.sp,
                                 color = if (controller.smartBypassEnabled) StatusGreen else TextSecondary
                             )
                         }
+                    }
+                    IconButton(
+                        onClick = { controller.showProxyDialog = true },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = if (controller.isCustomProxyActive()) StatusGreen else TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                     Surface(
                         shape = RoundedCornerShape(7.dp),
@@ -1280,29 +1393,53 @@ fun SmartBrowserScreen(
                                 color = TextPrimary,
                                 fontWeight = FontWeight.Bold
                             )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (controller.smartBypassEnabled) StatusGreen.copy(alpha = 0.16f) else CardDark,
-                                border = BorderStroke(1.dp, if (controller.smartBypassEnabled) StatusGreen.copy(alpha = 0.65f) else CardBorder),
-                                modifier = Modifier.clickable { controller.toggleSmartBypass() }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (controller.smartBypassEnabled) StatusGreen.copy(alpha = 0.16f) else CardDark,
+                                    border = BorderStroke(1.dp, if (controller.smartBypassEnabled) StatusGreen.copy(alpha = 0.65f) else CardBorder),
+                                    modifier = Modifier.clickable { controller.toggleSmartBypass() }
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Shield,
-                                        contentDescription = null,
-                                        tint = if (controller.smartBypassEnabled) StatusGreen else TextMuted,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        if (controller.smartBypassEnabled) "عبور ذكي: مفعّل" else "عبور ذكي: متوقف",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (controller.smartBypassEnabled) StatusGreen else TextSecondary
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Shield,
+                                            contentDescription = null,
+                                            tint = if (controller.smartBypassEnabled) StatusGreen else TextMuted,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            if (!controller.smartBypassEnabled) "عبور ذكي: متوقف"
+                                            else if (controller.isCustomProxyActive()) "وكيل ${controller.proxyMode.uppercase(Locale.US)}: مفعّل"
+                                            else "عبور ذكي: مفعّل",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (controller.smartBypassEnabled) StatusGreen else TextSecondary
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = CardDark,
+                                    border = BorderStroke(1.dp, if (controller.isCustomProxyActive()) StatusGreen.copy(alpha = 0.65f) else CardBorder),
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clickable { controller.showProxyDialog = true }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Rounded.Tune,
+                                            contentDescription = null,
+                                            tint = if (controller.isCustomProxyActive()) StatusGreen else TextSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1497,6 +1634,34 @@ fun SmartBrowserScreen(
                                         modifier = Modifier.height(40.dp)
                                     ) {
                                         Text("إعادة المحاولة", fontSize = 12.sp, color = TextPrimary)
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val target = errPair.second
+                                            if (target.startsWith("http")) onSendPageToCloud(target)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.55f)),
+                                        modifier = Modifier.weight(1f).height(40.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("نقل الرابط سحابياً", fontSize = 11.5.sp, color = BrandBlue, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { controller.showProxyDialog = true },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, StatusGreen.copy(alpha = 0.55f)),
+                                        modifier = Modifier.height(40.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Tune, contentDescription = null, tint = StatusGreen, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("وكيل مخصص", fontSize = 11.5.sp, color = StatusGreen)
                                     }
                                 }
                             }
@@ -1765,6 +1930,131 @@ fun SmartBrowserScreen(
             confirmButton = {
                 TextButton(onClick = { controller.showDetectedSheet = false }) {
                     Text("إغلاق", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    // Browser-Only Smart Bypass & Custom Proxy (HTTP / SOCKS5) Dialog
+    if (controller.showProxyDialog) {
+        var modeDraft by remember(controller.showProxyDialog) { mutableStateOf(controller.proxyMode) }
+        var hostDraft by remember(controller.showProxyDialog) { mutableStateOf(controller.proxyHost) }
+        var portDraft by remember(controller.showProxyDialog) { mutableStateOf(controller.proxyPort) }
+        var userDraft by remember(controller.showProxyDialog) { mutableStateOf(controller.proxyUser) }
+        var passDraft by remember(controller.showProxyDialog) { mutableStateOf(controller.proxyPass) }
+
+        AlertDialog(
+            onDismissRequest = { controller.showProxyDialog = false },
+            containerColor = CardDark,
+            title = {
+                Text(
+                    "إعدادات العبور والوكيل (للمتصفح فقط)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "يعمل هذا الاتصال داخل متصفح ناقل فقط ولا يؤثر على بقية تطبيقات الهاتف. استخدم العبور المدمج لتجاوز حجب DNS/SNI، أو أدخل وكيل SOCKS5/HTTP لتجاوز حجب العناوين (IP).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val modes = listOf(
+                            "direct" to "مدمج (DoH)",
+                            "socks5" to "SOCKS5",
+                            "http" to "HTTP"
+                        )
+                        modes.forEach { (key, label) ->
+                            val selected = modeDraft == key
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) StatusGreen.copy(alpha = 0.18f) else SurfaceDark,
+                                border = BorderStroke(1.dp, if (selected) StatusGreen else CardBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { modeDraft = key }
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        label,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) StatusGreen else TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (modeDraft != "direct") {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            OutlinedTextField(
+                                value = hostDraft,
+                                onValueChange = { hostDraft = it },
+                                label = { Text("عنوان الخادم (Host / IP)", fontSize = 12.sp) },
+                                placeholder = { Text("1.2.3.4 أو proxy.example.com", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            OutlinedTextField(
+                                value = portDraft,
+                                onValueChange = { portDraft = it.filter { ch -> ch.isDigit() }.take(5) },
+                                label = { Text("المنفذ (Port)", fontSize = 12.sp) },
+                                placeholder = { Text("1080", fontSize = 12.sp) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            OutlinedTextField(
+                                value = userDraft,
+                                onValueChange = { userDraft = it },
+                                label = { Text("اسم المستخدم (اختياري)", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            OutlinedTextField(
+                                value = passDraft,
+                                onValueChange = { passDraft = it },
+                                label = { Text("كلمة المرور (اختياري)", fontSize = 12.sp) },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        controller.saveProxySettings(modeDraft, hostDraft, portDraft, userDraft, passDraft)
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusGreen, contentColor = Color.Black)
+                ) {
+                    Text("حفظ وتفعيل", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { controller.showProxyDialog = false }) {
+                    Text("إلغاء", color = TextSecondary)
                 }
             }
         )
