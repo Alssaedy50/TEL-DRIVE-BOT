@@ -69,7 +69,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val autoDownloadedPhoneJobs = api.getAutoDownloadedJobIds()
     private val hiddenLocalJobIds = api.getHiddenJobIds().toMutableSet()
     private val cleanedUpPhoneCloudJobs = mutableSetOf<String>()
-    private val autoPushedLocalJobs = mutableSetOf<String>()
+    private val autoPushedLocalJobs = api.getAutoPushedJobIds()
     private val localJobMeta = api.getLocalJobMeta() // persisted workId -> (fileName, createdAt)
     private val localRetrySpecs = mutableMapOf<String, Pair<Boolean, Data>>()
     private var rawRootFolders: List<DriveFolder> = emptyList()
@@ -116,7 +116,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val mapped = infos.mapNotNull { info ->
                         val idStr = info.id.toString()
                         if (hiddenLocalJobIds.contains(idStr)) return@mapNotNull null
-                        val meta = localJobMeta[idStr]
+                        val meta = localJobMeta[idStr] ?: api.getLocalJobMeta()[idStr]?.also {
+                            localJobMeta[idStr] = it
+                        }
                         val prog = info.progress
                         val out = info.outputData
                         if (info.state == WorkInfo.State.SUCCEEDED) {
@@ -126,7 +128,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             val autoPushDest = out.getString(LocalDownloadWorker.KEY_AUTO_PUSH_DEST).orEmpty()
                             val savedUriForPush = out.getString(LocalDownloadWorker.KEY_SAVED_URI).orEmpty()
-                            if ((autoPushDest == "drive" || autoPushDest == "telegram") && savedUriForPush.isNotBlank() && autoPushedLocalJobs.add(idStr)) {
+                            val handledInWorker = out.getBoolean(LocalDownloadWorker.KEY_AUTO_PUSH_HANDLED, false)
+                            if (handledInWorker) {
+                                if (autoPushedLocalJobs.add(idStr)) {
+                                    api.markAutoPushedJobId(idStr)
+                                }
+                            } else if ((autoPushDest == "drive" || autoPushDest == "telegram") &&
+                                savedUriForPush.isNotBlank() &&
+                                autoPushedLocalJobs.add(idStr)
+                            ) {
+                                api.markAutoPushedJobId(idStr)
                                 val pushName = out.getString(LocalDownloadWorker.KEY_FILE_NAME).orEmpty().ifBlank { meta?.first ?: "media.mp4" }
                                 val pushMime = out.getString(LocalDownloadWorker.KEY_MIME_TYPE).orEmpty().ifBlank { "video/mp4" }
                                 val pushBytes = out.getLong(LocalDownloadWorker.KEY_PROG_TOTAL, 0L)
@@ -689,27 +700,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun isCookieGatedPrivateUrl(item: DetectedMediaItem): Boolean {
+    private fun shouldUseOnDeviceBridge(item: DetectedMediaItem): Boolean {
         val low = item.url.lowercase()
+        if (!low.startsWith("http")) return false
+        if (item.ext.equals("m3u8", ignoreCase = true) || low.contains(".m3u8")) return false
         val refLow = item.referer.lowercase()
-        // Google Flow / Labs videos use short-lived or session-bound URLs that expire before Cloud Worker starts:
-        // always fetch instantly on-device via Smart Cookie Bridge and auto-push straight to Drive/Telegram.
         if (refLow.contains("flow.google") || refLow.contains("labs.google") ||
             low.contains("flow.google") || low.contains("labs.google") ||
-            low.contains("aisandbox") || low.contains("storage.googleapis.com")
+            low.contains("aisandbox") || low.contains("storage.googleapis.com") ||
+            low.contains("googleusercontent.com") || low.contains("gvt1.com")
         ) {
             return true
         }
-        if (item.cookies.isBlank()) return false
+        if (item.cookies.isNotBlank() || item.sizeBytes > 0L) return true
         if (low.contains("signature=") || low.contains("x-goog-signature=") || low.contains("googleaccessid=")) {
-            return false
+            return true
         }
-        return low.contains("googleusercontent.com") ||
-            low.contains("fbcdn.net") ||
-            low.contains("facebook.com") ||
-            low.contains("cdninstagram.com") ||
-            low.contains("tiktokcdn") ||
-            low.contains("video.twimg.com")
+        return true
     }
 
     fun startBrowserMediaTransfer(item: DetectedMediaItem, destination: String) = viewModelScope.launch {
@@ -739,9 +746,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return@launch
         }
 
-        // Smart Cookie Bridge: if the media requires browser login cookies, fetch via browser session then auto-push to Drive/Telegram
-        if (isCookieGatedPrivateUrl(item)) {
+        // Smart Cookie Bridge: direct media/files captured in the browser are fetched with session headers and auto-uploaded
+        if (shouldUseOnDeviceBridge(item)) {
             val destLabel = if (destination == "drive") "جوجل درايف" else "تليجرام"
+            val targetFolderId = if (destination == "drive") (s.transferFolderId ?: s.profile.settings.defaultFolderId) else null
             enqueuePhoneDownload(
                 url = item.url,
                 title = item.title,
@@ -752,7 +760,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 userAgent = MOBILE_CHROME_UA,
                 cookie = item.cookies.takeIf { it.isNotBlank() },
                 referer = item.referer.takeIf { it.isNotBlank() },
-                autoPushDest = destination
+                autoPushDest = destination,
+                autoPushFolderId = targetFolderId
             )
             _state.update { it.copy(messageAr = "جارٍ جلب «${item.title}» عبر جلستك ثم رفعه تلقائياً إلى $destLabel.") }
             return@launch
@@ -797,7 +806,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         cleanupCloudJobId: String? = null,
         cookie: String? = null,
         referer: String? = null,
-        autoPushDest: String? = null
+        autoPushDest: String? = null,
+        autoPushFolderId: String? = null
     ) {
         val cleanName = title.replace(Regex("[^\\p{L}\\p{N}\\s._-]"), "").trim().ifBlank { "media" }
         val finalName = if (cleanName.contains('.')) cleanName else "$cleanName.$extHint"
@@ -823,6 +833,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (!autoPushDest.isNullOrBlank()) {
             builder.putString(LocalDownloadWorker.KEY_AUTO_PUSH_DEST, autoPushDest)
+        }
+        if (!autoPushFolderId.isNullOrBlank()) {
+            builder.putString(LocalDownloadWorker.KEY_AUTO_PUSH_FOLDER_ID, autoPushFolderId)
         }
         if (!audioUrl.isNullOrBlank()) {
             builder.putString(LocalDownloadWorker.KEY_AUDIO_URL, audioUrl)

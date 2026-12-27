@@ -996,10 +996,24 @@ class SmartBrowserStateHolder(appContext: Context) {
     ) {
         val cleanKey = rawUrl.substringBefore("&bytestart=").substringBefore("&range=")
         if (!seenKeys.add(cleanKey)) return
-        val cookies = if (rawUrl.startsWith("http")) {
-            runCatching { CookieManager.getInstance().getCookie(rawUrl).orEmpty() }.getOrDefault("")
-        } else ""
         val referer = currentUrl
+        val cookies = if (rawUrl.startsWith("http")) {
+            val direct = runCatching { CookieManager.getInstance().getCookie(rawUrl).orEmpty() }.getOrDefault("")
+            if (direct.isNotBlank()) direct else runCatching {
+                val urlHost = Uri.parse(rawUrl).host.orEmpty().lowercase()
+                val refHost = Uri.parse(referer).host.orEmpty().lowercase()
+                if (referer.startsWith("http") && urlHost.isNotBlank() && refHost.isNotBlank() &&
+                    (urlHost == refHost || urlHost.endsWith(".$refHost") || refHost.endsWith(".$urlHost") ||
+                        (urlHost.contains("google") && refHost.contains("google")) ||
+                        (urlHost.contains("fbcdn") && refHost.contains("facebook")) ||
+                        (urlHost.contains("cdninstagram") && refHost.contains("instagram")) ||
+                        (urlHost.contains("tiktok") && refHost.contains("tiktok")) ||
+                        (urlHost.contains("twimg") && (refHost.contains("x.com") || refHost.contains("twitter"))))
+                ) {
+                    CookieManager.getInstance().getCookie(referer).orEmpty()
+                } else ""
+            }.getOrDefault("")
+        } else ""
         val isAudio = mimeHint.startsWith("audio/") || extHint in setOf("mp3", "m4a", "ogg", "wav")
         val title = explicitName.ifBlank { guessFileName(rawUrl, currentTitle, extHint) }
         val item = DetectedMediaItem(
@@ -1125,7 +1139,23 @@ class SmartBrowserStateHolder(appContext: Context) {
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val u = o.optString("url")
+            val ref = o.optString("ref", "")
             if (u.startsWith("http")) {
+                val directCookie = runCatching { CookieManager.getInstance().getCookie(u).orEmpty() }.getOrDefault("")
+                val resolvedCookie = if (directCookie.isNotBlank()) directCookie else runCatching {
+                    val urlHost = Uri.parse(u).host.orEmpty().lowercase()
+                    val refHost = Uri.parse(ref).host.orEmpty().lowercase()
+                    if (ref.startsWith("http") && urlHost.isNotBlank() && refHost.isNotBlank() &&
+                        (urlHost == refHost || urlHost.endsWith(".$refHost") || refHost.endsWith(".$urlHost") ||
+                            (urlHost.contains("google") && refHost.contains("google")) ||
+                            (urlHost.contains("fbcdn") && refHost.contains("facebook")) ||
+                            (urlHost.contains("cdninstagram") && refHost.contains("instagram")) ||
+                            (urlHost.contains("tiktok") && refHost.contains("tiktok")) ||
+                            (urlHost.contains("twimg") && (refHost.contains("x.com") || refHost.contains("twitter"))))
+                    ) {
+                        CookieManager.getInstance().getCookie(ref).orEmpty()
+                    } else ""
+                }.getOrDefault("")
                 out.add(
                     DetectedMediaItem(
                         url = u,
@@ -1133,8 +1163,8 @@ class SmartBrowserStateHolder(appContext: Context) {
                         mimeType = o.optString("mime", "video/mp4"),
                         ext = o.optString("ext", "mp4"),
                         sizeBytes = o.optLong("size", 0L),
-                        referer = o.optString("ref", ""),
-                        cookies = runCatching { CookieManager.getInstance().getCookie(u).orEmpty() }.getOrDefault(""),
+                        referer = ref,
+                        cookies = resolvedCookie,
                         isAudio = o.optBoolean("audio", false)
                     )
                 )
@@ -1951,6 +1981,26 @@ fun SmartBrowserScreen(
                                         Icon(Icons.Rounded.Tune, contentDescription = null, tint = StatusGreen, modifier = Modifier.size(15.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("وكيل مخصص", fontSize = 11.5.sp, color = StatusGreen, maxLines = 1)
+                                    }
+                                }
+                                if (controller.smartBypassEnabled) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (controller.smartBypassEnabled) controller.toggleSmartBypass()
+                                            controller.reload()
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, Color(0xFFFFB74D).copy(alpha = 0.65f)),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.fillMaxWidth().height(38.dp)
+                                    ) {
+                                        Text(
+                                            "تصفح مباشر (بدون عبور ذكي)",
+                                            fontSize = 11.5.sp,
+                                            color = Color(0xFFFFB74D),
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                             }

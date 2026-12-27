@@ -12,11 +12,18 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.alssaedy.teledrive.TeleDriveApp
+import com.alssaedy.teledrive.data.EngineApiClient
 import com.alssaedy.teledrive.ui.ArabicText
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -146,6 +153,7 @@ class LocalDownloadWorker(
             runCatching { audioTmp.delete() }
             runCatching { muxedTmp.delete() }
             emitProgress(finalFileName, finalSize, finalSize, 0L, 100)
+            val autoPushed = enqueueFollowUpUpload(uri.toString(), finalFileName, "video/mp4", finalSize)
             Result.success(
                 Data.Builder()
                     .putString(KEY_FILE_NAME, finalFileName)
@@ -155,7 +163,8 @@ class LocalDownloadWorker(
                     .putLong(KEY_PROG_TOTAL, finalSize)
                     .putInt(KEY_PROG_PERCENT, 100)
                     .putString(KEY_CLEANUP_CLOUD_JOB_ID, inputData.getString(KEY_CLEANUP_CLOUD_JOB_ID).orEmpty())
-                        .putString(KEY_AUTO_PUSH_DEST, inputData.getString(KEY_AUTO_PUSH_DEST).orEmpty())
+                    .putString(KEY_AUTO_PUSH_DEST, inputData.getString(KEY_AUTO_PUSH_DEST).orEmpty())
+                    .putBoolean(KEY_AUTO_PUSH_HANDLED, autoPushed)
                     .build()
             )
         } catch (err: Exception) {
@@ -454,6 +463,7 @@ class LocalDownloadWorker(
                 runCatching { partialFile.delete() }
 
                 emitProgress(fileName, copied, finalTotal, 0L, 100)
+                val autoPushed = enqueueFollowUpUpload(uri.toString(), fileName, mimeType, finalTotal)
                 Result.success(
                     Data.Builder()
                         .putString(KEY_FILE_NAME, fileName)
@@ -464,6 +474,7 @@ class LocalDownloadWorker(
                         .putInt(KEY_PROG_PERCENT, 100)
                         .putString(KEY_CLEANUP_CLOUD_JOB_ID, inputData.getString(KEY_CLEANUP_CLOUD_JOB_ID).orEmpty())
                         .putString(KEY_AUTO_PUSH_DEST, inputData.getString(KEY_AUTO_PUSH_DEST).orEmpty())
+                        .putBoolean(KEY_AUTO_PUSH_HANDLED, autoPushed)
                         .build()
                 )
             }
@@ -556,6 +567,45 @@ class LocalDownloadWorker(
         }
     }
 
+    private fun enqueueFollowUpUpload(
+        savedUri: String,
+        fileName: String,
+        mimeType: String,
+        totalBytes: Long
+    ): Boolean {
+        val dest = inputData.getString(KEY_AUTO_PUSH_DEST).orEmpty()
+        if (dest != "drive" && dest != "telegram") return false
+        val folderId = inputData.getString(KEY_AUTO_PUSH_FOLDER_ID)
+        val dataBuilder = Data.Builder()
+            .putString(LocalUploadWorker.KEY_URI, savedUri)
+            .putString(LocalUploadWorker.KEY_FILE_NAME, fileName)
+            .putString(LocalUploadWorker.KEY_MIME_TYPE, mimeType)
+            .putString(LocalUploadWorker.KEY_TARGET, dest)
+            .putLong(LocalUploadWorker.KEY_TOTAL_BYTES, totalBytes)
+        if (!folderId.isNullOrBlank()) {
+            dataBuilder.putString(LocalUploadWorker.KEY_FOLDER_ID, folderId)
+        }
+        val req = OneTimeWorkRequestBuilder<LocalUploadWorker>()
+            .addTag(LocalUploadWorker.TAG_LOCAL_UPLOAD)
+            .addTag(TAG_LOCAL_DOWNLOAD)
+            .addTag("naqel_target_$dest")
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+            )
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10L, TimeUnit.SECONDS)
+            .setInputData(dataBuilder.build())
+            .build()
+        val api = EngineApiClient(applicationContext)
+        api.saveLocalJobMeta(req.id.toString(), fileName, System.currentTimeMillis())
+        api.markAutoPushedJobId(id.toString())
+        val uniqueKey = "naqel_up_${savedUri.hashCode()}_$dest"
+        WorkManager.getInstance(applicationContext)
+            .enqueueUniqueWork(uniqueKey, ExistingWorkPolicy.KEEP, req)
+        return true
+    }
+
     companion object {
         const val TAG_LOCAL_DOWNLOAD = "naqel_local_dl"
         private const val MAX_RETRIES = 8
@@ -572,6 +622,8 @@ class LocalDownloadWorker(
         const val KEY_TOTAL_BYTES = "total_bytes"
         const val KEY_CLEANUP_CLOUD_JOB_ID = "cleanup_cloud_job_id"
         const val KEY_AUTO_PUSH_DEST = "auto_push_dest"
+        const val KEY_AUTO_PUSH_FOLDER_ID = "auto_push_folder_id"
+        const val KEY_AUTO_PUSH_HANDLED = "auto_push_handled"
         const val KEY_PROG_BYTES = "prog_bytes"
         const val KEY_PROG_TOTAL = "prog_total"
         const val KEY_PROG_SPEED = "prog_speed"

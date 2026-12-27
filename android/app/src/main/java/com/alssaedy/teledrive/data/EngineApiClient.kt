@@ -491,6 +491,31 @@ class EngineApiClient(context: Context? = null) {
         prefs?.edit()?.putString(KEY_AUTO_DOWNLOADED_JOBS, arr.toString())?.commit()
     }
 
+    fun getAutoPushedJobIds(): MutableSet<String> {
+        val out = mutableSetOf<String>()
+        val raw = prefs?.getString(KEY_AUTO_PUSHED_JOBS, null).orEmpty()
+        if (raw.isNotBlank()) {
+            runCatching {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i)
+                    if (v.isNotBlank()) out.add(v)
+                }
+            }
+        }
+        return out
+    }
+
+    fun markAutoPushedJobId(jobId: String) {
+        if (jobId.isBlank()) return
+        val current = getAutoPushedJobIds()
+        current.add(jobId)
+        val trimmed = current.toList().takeLast(200)
+        val arr = JSONArray()
+        trimmed.forEach { arr.put(it) }
+        prefs?.edit()?.putString(KEY_AUTO_PUSHED_JOBS, arr.toString())?.commit()
+    }
+
     fun getLocalJobMeta(): MutableMap<String, Pair<String, Long>> {
         val raw = prefs?.getString(KEY_LOCAL_JOB_META, null).orEmpty()
         val out = mutableMapOf<String, Pair<String, Long>>()
@@ -541,6 +566,23 @@ class EngineApiClient(context: Context? = null) {
         return -1L
     }
 
+    private fun resolveExactUriLength(context: Context, uri: Uri): Long {
+        val known = queryUriContentLength(context, uri)
+        if (known > 0L) return known
+        val input = context.contentResolver.openInputStream(uri)
+            ?: throw ApiException("تعذّر قراءة الملف من الهاتف، ربما تم حذفه.")
+        var count = 0L
+        input.use { stream ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val r = stream.read(buf)
+                if (r == -1) break
+                count += r
+            }
+        }
+        return count
+    }
+
     private fun buildStreamingUriBody(
         context: Context,
         uri: Uri,
@@ -585,8 +627,8 @@ class EngineApiClient(context: Context? = null) {
         onProgress: ((uploaded: Long, total: Long, speedBps: Long) -> Unit)? = null
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         val uri = Uri.parse(uriStr)
-        val fileSize = queryUriContentLength(context, uri)
-        if (fileSize == 0L) throw ApiException("الملف فارغ.")
+        val fileSize = resolveExactUriLength(context, uri)
+        if (fileSize <= 0L) throw ApiException("الملف فارغ أو تعذّر تحديد حجمه.")
         // Verify readable before starting Drive upload session
         context.contentResolver.openInputStream(uri)?.close()
             ?: throw ApiException("تعذّر قراءة الملف من الهاتف، ربما تم حذفه.")
@@ -608,13 +650,14 @@ class EngineApiClient(context: Context? = null) {
             .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name")
             .header("Authorization", "Bearer $accessToken")
             .header("X-Upload-Content-Type", effectiveMime)
+            .header("X-Upload-Content-Length", fileSize.toString())
             .post(meta.toString().toRequestBody(jsonMedia))
-        if (fileSize > 0L) {
-            initBuilder.header("X-Upload-Content-Length", fileSize.toString())
-        }
 
         val uploadUrl = client.newCall(initBuilder.build()).execute().use { res ->
-            if (!res.isSuccessful) throw ApiException("تعذّر بدء الرفع إلى درايف (${res.code}).")
+            if (!res.isSuccessful) {
+                val errBody = res.body?.string().orEmpty().take(120)
+                throw ApiException("تعذّر بدء الرفع إلى درايف (${res.code}). ${errBody.takeIf { it.isNotBlank() } ?: ""}".trim())
+            }
             res.header("Location") ?: throw ApiException("لم يرسل درايف رابط الرفع.")
         }
 
@@ -649,40 +692,56 @@ class EngineApiClient(context: Context? = null) {
         onProgress: ((uploaded: Long, total: Long, speedBps: Long) -> Unit)? = null
     ): String = withContext(Dispatchers.IO) {
         val uri = Uri.parse(uriStr)
-        val fileSize = queryUriContentLength(context, uri)
-        if (fileSize == 0L) throw ApiException("الملف فارغ.")
+        val fileSize = resolveExactUriLength(context, uri)
+        if (fileSize <= 0L) throw ApiException("الملف فارغ أو تعذّر تحديد حجمه.")
         context.contentResolver.openInputStream(uri)?.close()
             ?: throw ApiException("تعذّر قراءة الملف من الهاتف، ربما تم حذفه.")
         val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
 
-        if (fileSize in 1L..4_000_000L) {
+        if (fileSize in 1L..3_000_000L) {
             val baseUrl = requireBaseUrl()
-            val token = getIdToken(false)
-            val encodedName = URLEncoder.encode(fileName, "UTF-8")
-            val streamingBody = buildStreamingUriBody(
-                context = context,
-                uri = uri,
-                mediaType = effectiveMime.toMediaType(),
-                contentLength = fileSize,
-                onProgress = onProgress
-            )
-            val req = Request.Builder()
-                .url("$baseUrl/api/telegram/send-file")
-                .header("Authorization", "Bearer $token")
-                .header("X-File-Name", encodedName)
-                .header("X-Mime-Type", effectiveMime)
-                .post(streamingBody)
-                .build()
-            uploadClient.newCall(req).execute().use { res ->
-                val raw = res.body?.string().orEmpty()
-                val j = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
-                if (!res.isSuccessful) {
-                    throw ApiException(j.optString("errorAr").ifBlank { "تعذّر إرسال الملف إلى تليجرام." })
+            val encodedName = URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
+
+            fun executeRelay(idToken: String): Pair<Int, String> {
+                val streamingBody = buildStreamingUriBody(
+                    context = context,
+                    uri = uri,
+                    mediaType = effectiveMime.toMediaType(),
+                    contentLength = fileSize,
+                    onProgress = onProgress
+                )
+                val req = Request.Builder()
+                    .url("$baseUrl/api/telegram/send-file")
+                    .header("Authorization", "Bearer $idToken")
+                    .header("X-File-Name", encodedName)
+                    .header("X-Mime-Type", effectiveMime)
+                    .post(streamingBody)
+                    .build()
+                uploadClient.newCall(req).execute().use { res ->
+                    return res.code to res.body?.string().orEmpty()
                 }
             }
-            "تم إرسال الملف إلى محادثتك في تليجرام مباشرة."
-        } else {
-            val (driveFileId, _) = uploadLocalUriToDrive(
+
+            var (code, raw) = executeRelay(getIdToken(false))
+            if (code == 401) {
+                val refreshed = executeRelay(getIdToken(true))
+                code = refreshed.first
+                raw = refreshed.second
+            }
+            if (code in 200..299) {
+                return@withContext "تم إرسال الملف إلى محادثتك في تليجرام مباشرة."
+            }
+            val j = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+            if (code != 413) {
+                val detail = j.optString("detail").takeIf { it.isNotBlank() }
+                val baseMsg = j.optString("errorAr").ifBlank { "تعذّر إرسال الملف إلى تليجرام ($code)." }
+                throw ApiException(if (detail != null) "$baseMsg ($detail)" else baseMsg)
+            }
+        }
+
+        // Larger than 3 MB (or 413): upload to Drive and queue Cloud Worker -> Telegram
+        val (driveFileId, _) = try {
+            uploadLocalUriToDrive(
                 context = context,
                 uriStr = uriStr,
                 fileName = fileName,
@@ -690,9 +749,21 @@ class EngineApiClient(context: Context? = null) {
                 folderId = null,
                 onProgress = onProgress
             )
-            sendDriveFileToTelegram(DriveFileItem(id = driveFileId, name = fileName, mimeType = effectiveMime, size = fileSize.coerceAtLeast(0L)))
-            "تم رفع الملف الكبير إلى درايف وإدراجه للإرسال إلى تليجرام."
+        } catch (err: ApiException) {
+            if (err.messageAr.contains("ربط حساب جوجل درايف")) {
+                throw ApiException("لإرسال ملفات أكبر من 3 م.ب إلى تليجرام، يرجى ربط جوجل درايف من الإعدادات أولاً.")
+            }
+            throw err
         }
+        sendDriveFileToTelegram(
+            DriveFileItem(
+                id = driveFileId,
+                name = fileName,
+                mimeType = effectiveMime,
+                size = fileSize.coerceAtLeast(0L)
+            )
+        )
+        "تم رفع الملف الكبير إلى درايف وإدراجه للإرسال إلى تليجرام."
     }
 
     companion object {
@@ -701,6 +772,7 @@ class EngineApiClient(context: Context? = null) {
         private const val KEY_HIDDEN_JOBS = "hidden_job_ids"
         private const val KEY_HIDDEN_JOBS_JSON = "hidden_job_ids_json_v2"
         private const val KEY_AUTO_DOWNLOADED_JOBS = "auto_downloaded_job_ids_v1"
+        private const val KEY_AUTO_PUSHED_JOBS = "auto_pushed_job_ids_v1"
         private const val KEY_LOCAL_JOB_META = "local_job_meta_v1"
     }
 }

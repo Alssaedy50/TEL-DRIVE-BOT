@@ -28,8 +28,8 @@ object NaqelDns : Dns {
 
     private val dohClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(2500, TimeUnit.MILLISECONDS)
-            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .connectTimeout(4000, TimeUnit.MILLISECONDS)
+            .readTimeout(4000, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
@@ -71,7 +71,9 @@ object NaqelDns : Dns {
     private fun raceDohEndpoints(host: String): List<InetAddress>? {
         val endpoints = listOf(
             "https://8.8.8.8/resolve",
-            "https://1.1.1.1/dns-query"
+            "https://1.1.1.1/dns-query",
+            "https://dns.google/resolve",
+            "https://9.9.9.9:5053/dns-query"
         )
         val winner = AtomicReference<List<InetAddress>?>(null)
         val doneLatch = CountDownLatch(1)
@@ -95,7 +97,7 @@ object NaqelDns : Dns {
             }
         }
 
-        runCatching { doneLatch.await(3200, TimeUnit.MILLISECONDS) }
+        runCatching { doneLatch.await(4500, TimeUnit.MILLISECONDS) }
         return winner.get()
     }
 

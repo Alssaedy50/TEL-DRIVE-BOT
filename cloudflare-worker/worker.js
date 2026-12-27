@@ -1630,29 +1630,38 @@ export default {
           }
           const rawName = request.headers.get('X-File-Name') || 'media.mp4';
           let fileName = rawName;
-          try { fileName = decodeURIComponent(rawName); } catch {}
+          try { fileName = decodeURIComponent(rawName.replace(/\+/g, '%20')); } catch {}
           const mimeType = request.headers.get('X-Mime-Type') || 'application/octet-stream';
           const bytes = await request.arrayBuffer();
           if (!bytes || bytes.byteLength === 0) {
             return jsonResp({ errorAr: 'الملف فارغ.' }, 400);
           }
-          const form = new FormData();
-          form.append('chat_id', String(user.telegramChatId));
           const isVideo = mimeType.startsWith('video/') || /\.(mp4|mkv|webm|mov)$/i.test(fileName);
           const isAudio = mimeType.startsWith('audio/') || /\.(mp3|m4a|ogg|wav|opus)$/i.test(fileName);
-          const field = isVideo ? 'video' : isAudio ? 'audio' : 'document';
-          const method = isVideo ? 'sendVideo' : isAudio ? 'sendAudio' : 'sendDocument';
-          form.append(field, new Blob([bytes], { type: mimeType }), fileName);
-          if (isVideo) form.append('supports_streaming', 'true');
-          const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
-            method: 'POST',
-            body: form,
-          });
-          const tgJson = await tgRes.json().catch(() => ({}));
-          if (!tgRes.ok || !tgJson.ok) {
-            return jsonResp({ errorAr: 'تعذّر إرسال الملف إلى تليجرام.', detail: tgJson.description || '' }, 502);
+          const primaryField = isVideo ? 'video' : isAudio ? 'audio' : 'document';
+          const primaryMethod = isVideo ? 'sendVideo' : isAudio ? 'sendAudio' : 'sendDocument';
+
+          const sendAttempt = async (method, field) => {
+            const form = new FormData();
+            form.append('chat_id', String(user.telegramChatId));
+            form.append(field, new Blob([bytes], { type: mimeType }), fileName);
+            if (method === 'sendVideo') form.append('supports_streaming', 'true');
+            const res = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+              method: 'POST',
+              body: form,
+            });
+            const json = await res.json().catch(() => ({}));
+            return { ok: res.ok && Boolean(json.ok), json };
+          };
+
+          let tgOut = await sendAttempt(primaryMethod, primaryField);
+          if (!tgOut.ok && primaryMethod !== 'sendDocument') {
+            tgOut = await sendAttempt('sendDocument', 'document');
           }
-          return jsonResp({ ok: true, messageId: tgJson.result?.message_id || 0 });
+          if (!tgOut.ok) {
+            return jsonResp({ errorAr: 'تعذّر إرسال الملف إلى تليجرام.', detail: tgOut.json?.description || '' }, 502);
+          }
+          return jsonResp({ ok: true, messageId: tgOut.json?.result?.message_id || 0 });
         }
 
         // GET /api/drive/files?folderId=...
@@ -1758,7 +1767,7 @@ export default {
             updatedAt: now,
           };
           await fsSet(env, `jobs/${jobId}`, job, false);
-          await triggerCloudWorker(env, 'drive-to-telegram');
+          await dispatchCloudWorker(env, { job_id: jobId, max_minutes: '40' });
           return jsonResp({ ok: true, jobId });
         }
 

@@ -633,7 +633,9 @@ private fun JobRowCard(
                             if (extBadge != null) "${kind.labelAr} $extBadge" else kind.labelAr,
                             fontSize = 10.sp,
                             color = mediaKindColor(kind),
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         if (qualityBadge != null) {
                             Text("•", fontSize = 10.sp, color = TextMuted)
@@ -641,7 +643,9 @@ private fun JobRowCard(
                                 qualityBadge,
                                 fontSize = 10.sp,
                                 color = BrandBlue,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                         val displayBytes = if (job.totalBytes > 0L) job.totalBytes else job.bytesTransferred
@@ -650,7 +654,9 @@ private fun JobRowCard(
                             Text(
                                 ArabicText.formatBytes(displayBytes),
                                 fontSize = 10.sp,
-                                color = TextSecondary
+                                color = TextSecondary,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                         Text("•", fontSize = 10.sp, color = TextMuted)

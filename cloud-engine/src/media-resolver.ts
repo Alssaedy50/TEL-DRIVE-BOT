@@ -240,6 +240,80 @@ async function downloadViaCloudFallback(opts: {
   };
 }
 
+async function downloadDirectHttpFallback(opts: {
+  url: string;
+  tempDir: string;
+  signal: AbortSignal;
+}): Promise<{ filePath: string; fileName: string; mimeType: string; sizeBytes: number } | null> {
+  try {
+    const res = await fetch(opts.url, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+        Accept: '*/*',
+      },
+      redirect: 'follow',
+      signal: AbortSignal.any([opts.signal, AbortSignal.timeout(120_000)]),
+    });
+    if (!res.ok || !res.body) return null;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('text/html') || ct.includes('application/xhtml') || ct.includes('application/json')) {
+      return null;
+    }
+    const cd = res.headers.get('content-disposition') || '';
+    const cdMatch = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+    let rawName = cdMatch?.[1] ? decodeURIComponent(cdMatch[1].trim()) : '';
+    if (!rawName) {
+      try {
+        const u = new URL(res.url || opts.url);
+        const seg = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '');
+        if (seg && seg.length <= 100) rawName = seg;
+      } catch {}
+    }
+    const extFromMime = ct.includes('webm')
+      ? 'webm'
+      : ct.includes('quicktime')
+        ? 'mov'
+        : ct.includes('audio/mpeg')
+          ? 'mp3'
+          : ct.includes('audio/')
+            ? 'm4a'
+            : ct.includes('pdf')
+              ? 'pdf'
+              : ct.includes('zip')
+                ? 'zip'
+                : 'mp4';
+    const base = (rawName || `media_${Date.now()}`)
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .trim()
+      .slice(0, 80);
+    const fileName = /\.[a-z0-9]{2,5}$/i.test(base) ? base : `${base}.${extFromMime}`;
+    const filePath = path.join(opts.tempDir, fileName);
+
+    const out = fs.createWriteStream(filePath);
+    const reader = res.body.getReader();
+    try {
+      while (true) {
+        if (opts.signal.aborted) throw new Error(String(opts.signal.reason || 'CANCELLED_BY_USER'));
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) out.write(Buffer.from(value));
+      }
+    } finally {
+      reader.releaseLock();
+      await new Promise<void>((resolve) => out.end(resolve));
+    }
+
+    const stat = fs.statSync(filePath);
+    if (stat.size < 1024) return null;
+    const mimeType = ct.split(';')[0].trim() || (fileName.endsWith('.mp3') ? 'audio/mpeg' : 'video/mp4');
+    return { filePath, fileName, mimeType, sizeBytes: stat.size };
+  } catch (err) {
+    if (opts.signal.aborted) throw err;
+    return null;
+  }
+}
+
 export async function downloadMediaToTemp(opts: {
   url: string;
   quality: MediaQuality;
@@ -406,6 +480,17 @@ export async function downloadMediaToTemp(opts: {
       });
       if (fb) {
         return { ...fb, cleanup };
+      }
+    }
+    if (lastErr && !isYoutube) {
+      console.warn('[yt-dlp] Non-YouTube attempt failed; trying direct HTTP stream fallback...');
+      const directFb = await downloadDirectHttpFallback({
+        url: opts.url,
+        tempDir,
+        signal: opts.signal,
+      });
+      if (directFb) {
+        return { ...directFb, cleanup };
       }
     }
     if (lastErr) throw lastErr;

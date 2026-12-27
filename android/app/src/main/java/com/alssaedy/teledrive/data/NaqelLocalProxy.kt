@@ -335,8 +335,8 @@ object NaqelLocalProxy {
             try {
                 s.tcpNoDelay = true
                 s.keepAlive = true
-                s.soTimeout = 15_000
-                s.connect(InetSocketAddress(addr, port), 4_500)
+                s.soTimeout = 20_000
+                s.connect(InetSocketAddress(addr, port), 6_500)
                 return s
             } catch (_: Exception) {
                 failedAny = true
@@ -354,8 +354,8 @@ object NaqelLocalProxy {
             try {
                 s.tcpNoDelay = true
                 s.keepAlive = true
-                s.soTimeout = 15_000
-                s.connect(InetSocketAddress(addr, port), 4_500)
+                s.soTimeout = 20_000
+                s.connect(InetSocketAddress(addr, port), 6_500)
                 return s
             } catch (_: Exception) {
                 runCatching { s.close() }
