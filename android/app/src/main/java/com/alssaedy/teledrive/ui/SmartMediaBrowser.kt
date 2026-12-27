@@ -643,7 +643,7 @@ class SmartBrowserStateHolder(appContext: Context) {
                     // Handle Android intent:// redirects by extracting browser_fallback_url instead of failing
                     if (scheme == "intent") {
                         val raw = uri.toString()
-                        val fallbackMatch = Regex("S\.browser_fallback_url=([^;]+)").find(raw)?.groupValues?.getOrNull(1)
+                        val fallbackMatch = Regex("S\\.browser_fallback_url=([^;]+)").find(raw)?.groupValues?.getOrNull(1)
                         if (!fallbackMatch.isNullOrBlank()) {
                             val decoded = runCatching { java.net.URLDecoder.decode(fallbackMatch, "UTF-8") }.getOrDefault("")
                             if (decoded.startsWith("http://", true) || decoded.startsWith("https://", true)) {
