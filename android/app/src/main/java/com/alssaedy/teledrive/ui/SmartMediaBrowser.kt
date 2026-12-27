@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -17,11 +18,16 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
+import androidx.webkit.WebViewFeature
+import com.alssaedy.teledrive.data.NaqelLocalProxy
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -104,6 +110,7 @@ private const val PREFS_BROWSER = "naqel_browser_state_v2"
 private const val KEY_LAST_URL = "last_url"
 private const val KEY_LAST_TITLE = "last_title"
 private const val KEY_DESKTOP_MODE = "desktop_mode"
+private const val KEY_SMART_BYPASS = "smart_bypass_enabled"
 private const val KEY_DETECTED_JSON = "detected_json"
 private const val KEY_TABS_JSON = "tabs_json"
 private const val KEY_ACTIVE_TAB_ID = "active_tab_id"
@@ -112,6 +119,7 @@ private const val MAX_TABS = 8
 
 private val browserProbeClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
+        .dns(com.alssaedy.teledrive.data.NaqelDns)
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -128,7 +136,7 @@ private data class QuickSite(
 )
 
 private val QUICK_SITES = listOf(
-    QuickSite("Google Flow", "فيديوهاتك المصممة", "https://labs.google/fx/tools/flow", Icons.Rounded.AutoAwesome, Color(0xFF38BDF8)),
+    QuickSite("Google Flow", "فيديوهاتك المصممة", "https://flow.google.com/", Icons.Rounded.AutoAwesome, Color(0xFF38BDF8)),
     QuickSite("فيسبوك", "فيديوهات وريلز", "https://m.facebook.com", Icons.Rounded.PlayCircle, Color(0xFF60A5FA)),
     QuickSite("إنستغرام", "ريلز ومنشورات", "https://www.instagram.com", Icons.Rounded.CameraAlt, Color(0xFFF472B6)),
     QuickSite("تيك توك", "مقاطع قصيرة", "https://www.tiktok.com", Icons.Rounded.MusicVideo, Color(0xFF2DD4BF)),
@@ -288,12 +296,14 @@ class SmartBrowserStateHolder(appContext: Context) {
     var canGoBack by mutableStateOf(false)
     var canGoForward by mutableStateOf(false)
     var desktopMode by mutableStateOf(prefs.getBoolean(KEY_DESKTOP_MODE, false))
+    var smartBypassEnabled by mutableStateOf(prefs.getBoolean(KEY_SMART_BYPASS, true))
 
     var detectedItems by mutableStateOf<List<DetectedMediaItem>>(loadSavedDetected())
     var bookmarks by mutableStateOf<List<BrowserBookmark>>(loadSavedBookmarks())
     var showDetectedSheet by mutableStateOf(false)
     var showTabsSheet by mutableStateOf(false)
     var isCapturingBlob by mutableStateOf(false)
+    var pageError by mutableStateOf<Pair<String, String>?>(null)
 
     var onBlobFileSavedCallback: ((savedUri: String, fileName: String, mimeType: String, sizeBytes: Long, destination: String) -> Unit)? = null
     var onStatusMessageCallback: ((String) -> Unit)? = null
@@ -304,6 +314,40 @@ class SmartBrowserStateHolder(appContext: Context) {
 
     init {
         restoreSavedTabs()
+        applyProxyState()
+    }
+
+    fun applyProxyState() {
+        runCatching {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return
+            if (smartBypassEnabled) {
+                val port = NaqelLocalProxy.ensureStarted()
+                if (port > 0) {
+                    val cfg = ProxyConfig.Builder()
+                        .addProxyRule("127.0.0.1:$port")
+                        .addBypassRule("127.0.0.1")
+                        .addBypassRule("localhost")
+                        .build()
+                    ProxyController.getInstance().setProxyOverride(cfg, { it.run() }, {})
+                }
+            } else {
+                ProxyController.getInstance().clearProxyOverride({ it.run() }, {})
+            }
+        }
+    }
+
+    fun toggleSmartBypass() {
+        smartBypassEnabled = !smartBypassEnabled
+        prefs.edit().putBoolean(KEY_SMART_BYPASS, smartBypassEnabled).apply()
+        applyProxyState()
+        onStatusMessageCallback?.invoke(
+            if (smartBypassEnabled) "تم تفعيل العبور الذكي (DoH + تجزئة TLS)." else "تم إيقاف العبور الذكي."
+        )
+        val active = activeRecord()
+        if (active.url.isNotBlank()) {
+            pageError = null
+            active.webView?.reload()
+        }
     }
 
     private fun restoreSavedTabs() {
@@ -355,6 +399,7 @@ class SmartBrowserStateHolder(appContext: Context) {
         canGoBack = rec.webView?.canGoBack() == true
         canGoForward = rec.webView?.canGoForward() == true
         loadProgress = 0
+        pageError = null
         publishTabs()
     }
 
@@ -492,6 +537,7 @@ class SmartBrowserStateHolder(appContext: Context) {
                     if (!url.isNullOrBlank() && url != "about:blank") {
                         rec.url = url
                         if (activeTabId == rec.id) {
+                            pageError = null
                             currentUrl = url
                             addressInput = url
                             canGoBack = view?.canGoBack() == true
@@ -499,6 +545,19 @@ class SmartBrowserStateHolder(appContext: Context) {
                         }
                         publishTabs()
                         persistTabs()
+                    }
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true && activeTabId == rec.id) {
+                        val failedUrl = request.url?.toString().orEmpty().ifBlank { currentUrl }
+                        val desc = error?.description?.toString().orEmpty().ifBlank { "ERR_CONNECTION_TIMED_OUT" }
+                        pageError = desc to failedUrl
                     }
                 }
 
@@ -664,6 +723,8 @@ class SmartBrowserStateHolder(appContext: Context) {
         currentUrl = target
         addressInput = target
         currentTitle = rec.title
+        pageError = null
+        if (smartBypassEnabled) applyProxyState()
         rec.loadedOnce = true
         rec.webView?.loadUrl(target)
         publishTabs()
@@ -703,6 +764,7 @@ class SmartBrowserStateHolder(appContext: Context) {
 
     fun reload() {
         val rec = activeRecord()
+        pageError = null
         if (rec.url.isNotBlank()) rec.webView?.reload()
     }
 
@@ -820,6 +882,7 @@ class SmartBrowserStateHolder(appContext: Context) {
 
     fun destroyWebView() {
         persistOnPause()
+        NaqelLocalProxy.stop()
         tabRecords.forEach { rec ->
             rec.webView?.let { wv ->
                 (wv.parent as? ViewGroup)?.removeView(wv)
@@ -1084,6 +1147,53 @@ fun SmartBrowserScreen(
                             modifier = Modifier.size(17.dp)
                         )
                     }
+                    IconButton(
+                        onClick = {
+                            val target = controller.currentUrl
+                            if (target.startsWith("http")) {
+                                runCatching {
+                                    val i = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                                        setPackage("com.android.chrome")
+                                    }
+                                    ctx.startActivity(i)
+                                }.onFailure {
+                                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
+                                }
+                            }
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.OpenInBrowser,
+                            contentDescription = null,
+                            tint = BrandBlue,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
+                        color = if (controller.smartBypassEnabled) StatusGreen.copy(alpha = 0.16f) else SurfaceDark,
+                        border = BorderStroke(1.dp, if (controller.smartBypassEnabled) StatusGreen.copy(alpha = 0.65f) else CardBorder),
+                        modifier = Modifier.clickable { controller.toggleSmartBypass() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = if (controller.smartBypassEnabled) StatusGreen else TextMuted,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                "عبور ذكي",
+                                fontSize = 10.5.sp,
+                                color = if (controller.smartBypassEnabled) StatusGreen else TextSecondary
+                            )
+                        }
+                    }
                     Surface(
                         shape = RoundedCornerShape(7.dp),
                         color = if (controller.desktopMode) AccentPillBg else SurfaceDark,
@@ -1159,12 +1269,43 @@ fun SmartBrowserScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     item {
-                        Text(
-                            "المتصفح الذكي الشامل",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "المتصفح الذكي الشامل",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (controller.smartBypassEnabled) StatusGreen.copy(alpha = 0.16f) else CardDark,
+                                border = BorderStroke(1.dp, if (controller.smartBypassEnabled) StatusGreen.copy(alpha = 0.65f) else CardBorder),
+                                modifier = Modifier.clickable { controller.toggleSmartBypass() }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Shield,
+                                        contentDescription = null,
+                                        tint = if (controller.smartBypassEnabled) StatusGreen else TextMuted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        if (controller.smartBypassEnabled) "عبور ذكي: مفعّل" else "عبور ذكي: متوقف",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (controller.smartBypassEnabled) StatusGreen else TextSecondary
+                                    )
+                                }
+                            }
+                        }
                         Spacer(Modifier.height(3.dp))
                         Text(
                             "تصفح أي منصة بتعدد التبويبات والمفضلة، وسيلتقط التطبيق الفيديوهات وروابط blob تلقائياً بحجمها الحقيقي مع حفظ جلسة الدخول.",
@@ -1287,6 +1428,80 @@ fun SmartBrowserScreen(
                         factory = { viewCtx -> controller.obtainWebView(viewCtx, controller.activeTabId) },
                         modifier = Modifier.fillMaxSize()
                     )
+                }
+                val errPair = controller.pageError
+                if (errPair != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(SurfaceDark)
+                            .padding(20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = CardDark,
+                            border = BorderStroke(1.dp, CardBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.WifiOff,
+                                    contentDescription = null,
+                                    tint = StatusAmber,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                                Text(
+                                    "تعذّر فتح الصفحة عبر المتصفح المدمج",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    "بعض شبكات الإنترنت تتعثر مع DNS الافتراضي في WebView (${errPair.first}). يمكنك فتح الموقع عبر Chrome (يستخدم DoH عبر المنفذ 443 وحسابك المسجّل)، ثم مشاركة الفيديو مباشرة إلى ناقل.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            val target = errPair.second
+                                            runCatching {
+                                                val i = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                                                    setPackage("com.android.chrome")
+                                                }
+                                                ctx.startActivity(i)
+                                            }.onFailure {
+                                                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.Black),
+                                        modifier = Modifier.weight(1f).height(40.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("فتح عبر Chrome", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { controller.reload() },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, CardBorder),
+                                        modifier = Modifier.height(40.dp)
+                                    ) {
+                                        Text("إعادة المحاولة", fontSize = 12.sp, color = TextPrimary)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

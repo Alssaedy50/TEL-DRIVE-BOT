@@ -43,6 +43,7 @@ class LocalDownloadWorker(
 ) : CoroutineWorker(context, params) {
 
     private val client = OkHttpClient.Builder()
+        .dns(com.alssaedy.teledrive.data.NaqelDns)
         .followRedirects(true)
         .followSslRedirects(true)
         .connectTimeout(30, TimeUnit.SECONDS)

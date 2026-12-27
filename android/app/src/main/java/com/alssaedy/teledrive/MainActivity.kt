@@ -299,11 +299,23 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val shared = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-            val match = Regex("https?://\\S+").find(shared)?.value
-            if (!match.isNullOrBlank()) {
-                viewModel.setInputUrl(match)
+        if (intent.action == Intent.ACTION_SEND) {
+            if (intent.type == "text/plain") {
+                val shared = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+                val match = Regex("https?://\\S+").find(shared)?.value
+                if (!match.isNullOrBlank()) {
+                    viewModel.setInputUrl(match)
+                }
+            } else {
+                val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (streamUri != null) {
+                    viewModel.uploadPickedLocalFile(streamUri)
+                }
             }
         }
     }
