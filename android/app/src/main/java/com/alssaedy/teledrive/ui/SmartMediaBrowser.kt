@@ -120,6 +120,7 @@ private const val KEY_PROXY_PORT = "proxy_port"
 private const val KEY_PROXY_USER = "proxy_user"
 private const val KEY_PROXY_PASS = "proxy_pass"
 private const val KEY_PAGE_ZOOM = "page_zoom_percent"
+private const val KEY_DATA_SAVER = "data_saver_enabled"
 private const val KEY_DETECTED_JSON = "detected_json"
 private const val KEY_TABS_JSON = "tabs_json"
 private const val KEY_ACTIVE_TAB_ID = "active_tab_id"
@@ -169,7 +170,20 @@ private val BLOCKED_TRACKER_HOSTS = arrayOf(
     "pubmatic.com",
     "rubiconproject.com",
     "adnxs.com",
-    "amazon-adsystem.com"
+    "amazon-adsystem.com",
+    "hotjar.com",
+    "sentry.io",
+    "mixpanel.com",
+    "amplitude.com",
+    "segment.io",
+    "branch.io",
+    "appsflyer.com",
+    "adjust.com",
+    "mon.tiktokv.com",
+    "log.tiktokv.com",
+    "analytics.tiktok.com",
+    "pixel.facebook.com",
+    "graph.facebook.com/logging"
 )
 
 private fun isBlockedTracker(lowUrl: String): Boolean {
@@ -313,6 +327,7 @@ class SmartBrowserStateHolder(appContext: Context) {
     var proxyPass by mutableStateOf(prefs.getString(KEY_PROXY_PASS, "").orEmpty())
     var showProxyDialog by mutableStateOf(false)
     var pageZoom by mutableIntStateOf(prefs.getInt(KEY_PAGE_ZOOM, 100).coerceIn(50, 150))
+    var dataSaverEnabled by mutableStateOf(prefs.getBoolean(KEY_DATA_SAVER, true))
 
     var detectedItems by mutableStateOf<List<DetectedMediaItem>>(loadSavedDetected())
     var bookmarks by mutableStateOf<List<BrowserBookmark>>(loadSavedBookmarks())
@@ -590,7 +605,7 @@ class SmartBrowserStateHolder(appContext: Context) {
                 databaseEnabled = true
                 cacheMode = WebSettings.LOAD_DEFAULT
                 loadsImagesAutomatically = true
-                mediaPlaybackRequiresUserGesture = false
+                mediaPlaybackRequiresUserGesture = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 useWideViewPort = true
                 loadWithOverviewMode = true
@@ -619,6 +634,29 @@ class SmartBrowserStateHolder(appContext: Context) {
             }
 
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val uri = request?.url ?: return false
+                    val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+                    if (scheme == "http" || scheme == "https" || scheme == "about" || scheme == "blob" || scheme == "data") {
+                        return false
+                    }
+                    // Handle Android intent:// redirects by extracting browser_fallback_url instead of failing
+                    if (scheme == "intent") {
+                        val raw = uri.toString()
+                        val fallbackMatch = Regex("S\.browser_fallback_url=([^;]+)").find(raw)?.groupValues?.getOrNull(1)
+                        if (!fallbackMatch.isNullOrBlank()) {
+                            val decoded = runCatching { java.net.URLDecoder.decode(fallbackMatch, "UTF-8") }.getOrDefault("")
+                            if (decoded.startsWith("http://", true) || decoded.startsWith("https://", true)) {
+                                view?.loadUrl(decoded)
+                            }
+                        }
+                        return true
+                    }
+                    // Block forced native app redirects (fbapp://, fb://, instagram://, tiktok://, market://, etc.)
+                    // so Facebook and other platforms stay open cleanly inside Naqel's browser
+                    return true
+                }
+
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     if (!url.isNullOrBlank() && url != "about:blank") {
                         rec.url = url
@@ -668,6 +706,13 @@ class SmartBrowserStateHolder(appContext: Context) {
                     if (reqUrl.isEmpty()) return super.shouldInterceptRequest(view, request)
                     val low = reqUrl.lowercase(Locale.US)
                     if (isBlockedTracker(low)) {
+                        return emptyBlockedResponse()
+                    }
+                    if (dataSaverEnabled && (
+                        low.endsWith(".woff") || low.endsWith(".woff2") || low.contains(".woff2?") ||
+                        low.contains("/ajax/bz") || low.contains("/logging_client_events") ||
+                        low.contains("youtubei/v1/log_event") || low.contains("play.google.com/log")
+                    )) {
                         return emptyBlockedResponse()
                     }
                     val hit = looksLikeMediaOrFileUrl(reqUrl)
@@ -883,6 +928,26 @@ class SmartBrowserStateHolder(appContext: Context) {
     fun zoomIn() = setPageZoomPercent(pageZoom + 10)
     fun resetZoom() = setPageZoomPercent(100)
 
+    fun toggleDataSaver() {
+        dataSaverEnabled = !dataSaverEnabled
+        prefs.edit().putBoolean(KEY_DATA_SAVER, dataSaverEnabled).apply()
+        onStatusMessageCallback?.invoke(
+            if (dataSaverEnabled) "تم تفعيل وضع توفير البيانات وتسريع التصفح." else "تم إيقاف وضع توفير البيانات."
+        )
+        val active = activeRecord()
+        if (active.url.isNotBlank()) active.webView?.reload()
+    }
+
+    fun pauseActiveWebViews() {
+        tabRecords.forEach { rec ->
+            runCatching { rec.webView?.onPause() }
+        }
+    }
+
+    fun resumeActiveWebView() {
+        runCatching { activeRecord().webView?.onResume() }
+    }
+
     fun applyZoomToWebView(wv: WebView, zoomPercent: Int = pageZoom) {
         runCatching {
             val z = zoomPercent.coerceIn(50, 150)
@@ -955,7 +1020,7 @@ class SmartBrowserStateHolder(appContext: Context) {
         detectedItems = updated
         saveDetected(updated)
 
-        if (sizeHint <= 0L && extHint != "m3u8" && rawUrl.startsWith("http")) {
+        if (!dataSaverEnabled && sizeHint <= 0L && extHint != "m3u8" && rawUrl.startsWith("http")) {
             val ua = if (desktopMode) DESKTOP_CHROME_UA else MOBILE_CHROME_UA
             scope.launch {
                 val (probedLen, probedMime) = probeMediaMeta(rawUrl, cookies, referer, ua)
@@ -1096,7 +1161,10 @@ fun SmartBrowserScreen(
     DisposableEffect(controller) {
         controller.onBlobFileSavedCallback = onBlobFileSaved
         controller.onStatusMessageCallback = onStatusMessage
-        onDispose { }
+        controller.resumeActiveWebView()
+        onDispose {
+            controller.pauseActiveWebViews()
+        }
     }
 
     BackHandler(enabled = controller.showProxyDialog || controller.showDetectedSheet || controller.showTabsSheet || controller.currentUrl.isNotBlank()) {
@@ -1489,6 +1557,29 @@ fun SmartBrowserScreen(
                             onClick = {
                                 showOptionsMenu = false
                                 controller.toggleDesktopMode()
+                            }
+                        )
+
+                        // Data Saver Toggle
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (controller.dataSaverEnabled) "توفير البيانات (مفعّل)" else "توفير البيانات (متوقف)",
+                                    fontSize = 12.5.sp,
+                                    color = if (controller.dataSaverEnabled) StatusGreen else TextPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    tint = if (controller.dataSaverEnabled) StatusGreen else TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showOptionsMenu = false
+                                controller.toggleDataSaver()
                             }
                         )
 

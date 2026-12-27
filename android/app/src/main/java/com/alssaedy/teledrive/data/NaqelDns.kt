@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicReference
  * so the fastest answer wins in milliseconds with zero sequential stall.
  */
 object NaqelDns : Dns {
-    private const val CACHE_TTL_MS = 3 * 60 * 1000L
+    private const val CACHE_TTL_MS = 15 * 60 * 1000L
 
     private val cache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
 
