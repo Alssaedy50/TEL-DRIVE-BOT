@@ -690,14 +690,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun isCookieGatedPrivateUrl(item: DetectedMediaItem): Boolean {
-        if (item.cookies.isBlank()) return false
         val low = item.url.lowercase()
-        // Self-signed GCS URLs work directly from cloud without cookies
+        val refLow = item.referer.lowercase()
+        // Google Flow / Labs videos use short-lived or session-bound URLs that expire before Cloud Worker starts:
+        // always fetch instantly on-device via Smart Cookie Bridge and auto-push straight to Drive/Telegram.
+        if (refLow.contains("flow.google") || refLow.contains("labs.google") ||
+            low.contains("flow.google") || low.contains("labs.google") ||
+            low.contains("aisandbox") || low.contains("storage.googleapis.com")
+        ) {
+            return true
+        }
+        if (item.cookies.isBlank()) return false
         if (low.contains("signature=") || low.contains("x-goog-signature=") || low.contains("googleaccessid=")) {
             return false
         }
-        return low.contains("labs.google") ||
-            low.contains("googleusercontent.com") ||
+        return low.contains("googleusercontent.com") ||
             low.contains("fbcdn.net") ||
             low.contains("facebook.com") ||
             low.contains("cdninstagram.com") ||

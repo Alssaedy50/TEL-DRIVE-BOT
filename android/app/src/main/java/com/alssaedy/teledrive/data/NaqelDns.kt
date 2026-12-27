@@ -7,21 +7,29 @@ import org.json.JSONObject
 import java.net.InetAddress
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Lightweight zero-dependency DNS-over-HTTPS (DoH over port 443) resolver
- * with short TTL cache, bad-route invalidation, and automatic fallback to system DNS.
+ * High-speed parallel DNS-over-HTTPS (DoH over port 443) resolver.
+ * Races Google DoH (8.8.8.8) and Cloudflare DoH (1.1.1.1) simultaneously
+ * so the fastest answer wins in milliseconds with zero sequential stall.
  */
 object NaqelDns : Dns {
     private const val CACHE_TTL_MS = 3 * 60 * 1000L
 
     private val cache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
 
+    private val raceExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "naqel-doh").apply { isDaemon = true }
+    }
+
     private val dohClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(2500, TimeUnit.MILLISECONDS)
-            .readTimeout(3000, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
@@ -32,7 +40,7 @@ object NaqelDns : Dns {
     }
 
     private fun isIpLiteral(host: String): Boolean {
-        if (host.contains(':')) return true // IPv6
+        if (host.contains(':')) return true
         val parts = host.split('.')
         if (parts.size != 4) return false
         return parts.all { it.toIntOrNull()?.let { n -> n in 0..255 } == true }
@@ -51,16 +59,44 @@ object NaqelDns : Dns {
             }
         }
 
-        val dohResult = resolveViaDoh("https://8.8.8.8/resolve", host)
-            ?: resolveViaDoh("https://1.1.1.1/dns-query", host)
-            ?: resolveViaDoh("https://8.8.4.4/resolve", host)
-
-        if (!dohResult.isNullOrEmpty()) {
-            cache[host] = now to dohResult
-            return dohResult
+        val raced = raceDohEndpoints(host)
+        if (!raced.isNullOrEmpty()) {
+            cache[host] = now to raced
+            return raced
         }
 
         return Dns.SYSTEM.lookup(hostname)
+    }
+
+    private fun raceDohEndpoints(host: String): List<InetAddress>? {
+        val endpoints = listOf(
+            "https://8.8.8.8/resolve",
+            "https://1.1.1.1/dns-query"
+        )
+        val winner = AtomicReference<List<InetAddress>?>(null)
+        val doneLatch = CountDownLatch(1)
+        val allFinished = CountDownLatch(endpoints.size)
+
+        for (ep in endpoints) {
+            raceExecutor.execute {
+                try {
+                    val res = resolveViaDoh(ep, host)
+                    if (!res.isNullOrEmpty()) {
+                        if (winner.compareAndSet(null, res)) {
+                            doneLatch.countDown()
+                        }
+                    }
+                } finally {
+                    allFinished.countDown()
+                    if (allFinished.count == 0L) {
+                        doneLatch.countDown()
+                    }
+                }
+            }
+        }
+
+        runCatching { doneLatch.await(3200, TimeUnit.MILLISECONDS) }
+        return winner.get()
     }
 
     private fun resolveViaDoh(endpoint: String, host: String): List<InetAddress>? {

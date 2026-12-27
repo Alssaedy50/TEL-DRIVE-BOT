@@ -342,7 +342,13 @@ class SmartBrowserStateHolder(appContext: Context) {
         else -> "عبور ذكي"
     }
 
-    fun applyProxyState() {
+    fun applyProxyState(onApplied: (() -> Unit)? = null) {
+        val invoked = java.util.concurrent.atomic.AtomicBoolean(false)
+        val done = {
+            if (invoked.compareAndSet(false, true)) {
+                onApplied?.invoke()
+            }
+        }
         runCatching {
             NaqelLocalProxy.configureUpstream(
                 mode = proxyMode,
@@ -351,7 +357,10 @@ class SmartBrowserStateHolder(appContext: Context) {
                 user = proxyUser,
                 pass = proxyPass
             )
-            if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) return
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                done()
+                return
+            }
             if (smartBypassEnabled) {
                 val port = NaqelLocalProxy.ensureStarted()
                 if (port > 0) {
@@ -360,12 +369,15 @@ class SmartBrowserStateHolder(appContext: Context) {
                         .addBypassRule("127.0.0.1")
                         .addBypassRule("localhost")
                         .build()
-                    ProxyController.getInstance().setProxyOverride(cfg, { it.run() }, {})
+                    ProxyController.getInstance().setProxyOverride(cfg, { it.run() }, { done() })
+                    return
                 }
             } else {
-                ProxyController.getInstance().clearProxyOverride({ it.run() }, {})
+                ProxyController.getInstance().clearProxyOverride({ it.run() }, { done() })
+                return
             }
         }
+        done()
     }
 
     fun saveProxySettings(mode: String, host: String, portStr: String, user: String, pass: String) {
@@ -690,7 +702,8 @@ class SmartBrowserStateHolder(appContext: Context) {
         rec.webView = wv
         if (!rec.loadedOnce && rec.url.startsWith("http")) {
             rec.loadedOnce = true
-            wv.loadUrl(rec.url)
+            val targetUrl = rec.url
+            applyProxyState { wv.post { wv.loadUrl(targetUrl) } }
         }
         return wv
     }

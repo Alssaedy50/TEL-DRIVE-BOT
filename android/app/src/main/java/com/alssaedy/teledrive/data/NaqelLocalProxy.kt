@@ -142,8 +142,14 @@ object NaqelLocalProxy {
                     pipeRaw(remoteIn, clientOut)
                 }
 
-                // Apply TLS fragmentation only on direct connections (upstream proxies handle their own tunnel)
-                val shouldFragment = upstreamMode == "direct" && tlsFragmentEnabled
+                // Apply TLS fragmentation only on direct non-Google hosts (Google uses large PQ TLS 1.3 ClientHello and only needs DoH)
+                val lowHost = host.lowercase()
+                val isGoogleHost = lowHost == "google.com" || lowHost.endsWith(".google.com") ||
+                    lowHost.endsWith(".googleapis.com") || lowHost.endsWith(".gstatic.com") ||
+                    lowHost.endsWith(".googleusercontent.com") || lowHost.endsWith(".youtube.com") ||
+                    lowHost.endsWith(".googlevideo.com") || lowHost.endsWith(".ytimg.com") ||
+                    lowHost.endsWith(".gvt1.com") || lowHost == "flow.google" || lowHost.endsWith(".flow.google")
+                val shouldFragment = upstreamMode == "direct" && tlsFragmentEnabled && !isGoogleHost
                 pipeClientToRemote(clientIn, remoteOut, shouldFragment)
 
                 runCatching { remote.shutdownOutput() }
