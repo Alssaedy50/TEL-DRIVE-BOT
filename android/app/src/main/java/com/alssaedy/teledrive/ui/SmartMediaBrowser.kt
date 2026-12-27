@@ -2,13 +2,19 @@ package com.alssaedy.teledrive.ui
 
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -63,6 +69,7 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 data class DetectedMediaItem(
@@ -76,6 +83,17 @@ data class DetectedMediaItem(
     val isAudio: Boolean = false
 )
 
+data class BrowserBookmark(
+    val url: String,
+    val title: String
+)
+
+data class BrowserTabSummary(
+    val id: String,
+    val url: String,
+    val title: String
+)
+
 internal const val MOBILE_CHROME_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
@@ -87,6 +105,10 @@ private const val KEY_LAST_URL = "last_url"
 private const val KEY_LAST_TITLE = "last_title"
 private const val KEY_DESKTOP_MODE = "desktop_mode"
 private const val KEY_DETECTED_JSON = "detected_json"
+private const val KEY_TABS_JSON = "tabs_json"
+private const val KEY_ACTIVE_TAB_ID = "active_tab_id"
+private const val KEY_BOOKMARKS_JSON = "bookmarks_json"
+private const val MAX_TABS = 8
 
 private val browserProbeClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
@@ -154,6 +176,7 @@ private fun normalizeInputToUrl(raw: String): String {
 
 private fun looksLikeMediaOrFileUrl(url: String): Pair<String, String>? {
     val low = url.lowercase(Locale.US)
+    if (low.startsWith("blob:")) return "mp4" to "video/mp4"
     if (!low.startsWith("http://") && !low.startsWith("https://")) return null
     if (low.contains(".js?") || low.endsWith(".js") || low.endsWith(".css") || low.contains(".css?")) return null
     if (low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".webp") ||
@@ -197,7 +220,7 @@ private fun guessFileName(url: String, pageTitle: String, ext: String): String {
         .trim()
         .take(55)
     return when {
-        cleanPage.isNotBlank() && cleanPage != "المتصفح الذكي" -> "$cleanPage.$ext"
+        cleanPage.isNotBlank() && cleanPage != "المتصفح الذكي" && cleanPage != "تبويب جديد" -> "$cleanPage.$ext"
         urlName.isNotBlank() -> urlName
         else -> "media_${System.currentTimeMillis() % 100000}.$ext"
     }
@@ -205,6 +228,7 @@ private fun guessFileName(url: String, pageTitle: String, ext: String): String {
 
 private suspend fun probeMediaMeta(url: String, cookies: String, referer: String, ua: String): Pair<Long, String> =
     withContext(Dispatchers.IO) {
+        if (url.startsWith("blob:", true)) return@withContext Pair(0L, "video/mp4")
         runCatching {
             val b = Request.Builder()
                 .url(url)
@@ -233,37 +257,192 @@ private fun formatBrowserBytes(bytes: Long): String {
     }
 }
 
+private fun hostOf(url: String): String =
+    runCatching { Uri.parse(url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
+
 /**
- * Persistent, hardware-accelerated WebView controller that survives tab switches
- * and saves URL, cookies, desktop mode, and detected media across app restarts.
+ * Persistent, hardware-accelerated multi-tab WebView controller with Bookmarks,
+ * ad/tracker blocking, and JavaScript blob: capture bridge for Google Flow & SPAs.
  */
 class SmartBrowserStateHolder(appContext: Context) {
     private val context = appContext.applicationContext
     private val prefs = context.getSharedPreferences(PREFS_BROWSER, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    var addressInput by mutableStateOf(prefs.getString(KEY_LAST_URL, "").orEmpty())
-    var currentUrl by mutableStateOf(prefs.getString(KEY_LAST_URL, "").orEmpty())
-    var currentTitle by mutableStateOf(prefs.getString(KEY_LAST_TITLE, "المتصفح الذكي").orEmpty())
+    private class TabRecord(
+        val id: String,
+        var url: String,
+        var title: String,
+        var webView: WebView? = null,
+        var loadedOnce: Boolean = false
+    )
+
+    private val tabRecords = mutableListOf<TabRecord>()
+    var activeTabId by mutableStateOf("")
+    var tabs by mutableStateOf<List<BrowserTabSummary>>(emptyList())
+
+    var addressInput by mutableStateOf("")
+    var currentUrl by mutableStateOf("")
+    var currentTitle by mutableStateOf("تبويب جديد")
     var loadProgress by mutableIntStateOf(0)
     var canGoBack by mutableStateOf(false)
     var canGoForward by mutableStateOf(false)
     var desktopMode by mutableStateOf(prefs.getBoolean(KEY_DESKTOP_MODE, false))
+
     var detectedItems by mutableStateOf<List<DetectedMediaItem>>(loadSavedDetected())
+    var bookmarks by mutableStateOf<List<BrowserBookmark>>(loadSavedBookmarks())
     var showDetectedSheet by mutableStateOf(false)
+    var showTabsSheet by mutableStateOf(false)
+    var isCapturingBlob by mutableStateOf(false)
+
+    var onBlobFileSavedCallback: ((savedUri: String, fileName: String, mimeType: String, sizeBytes: Long, destination: String) -> Unit)? = null
+    var onStatusMessageCallback: ((String) -> Unit)? = null
 
     private val seenKeys = mutableSetOf<String>().apply {
         detectedItems.forEach { add(it.url.substringBefore("&bytestart=").substringBefore("&range=")) }
     }
 
-    private var webView: WebView? = null
-    private var initialLoadDone = false
+    init {
+        restoreSavedTabs()
+    }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    fun obtainWebView(activityContext: Context): WebView {
-        val existing = webView
+    private fun restoreSavedTabs() {
+        val loaded = runCatching {
+            val raw = prefs.getString(KEY_TABS_JSON, "").orEmpty()
+            if (raw.isBlank()) emptyList()
+            else {
+                val arr = JSONArray(raw)
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    TabRecord(
+                        id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        url = o.optString("url", ""),
+                        title = o.optString("title", "تبويب جديد").ifBlank { "تبويب جديد" }
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+
+        if (loaded.isNotEmpty()) {
+            tabRecords.addAll(loaded.take(MAX_TABS))
+            val savedActive = prefs.getString(KEY_ACTIVE_TAB_ID, "").orEmpty()
+            val target = tabRecords.firstOrNull { it.id == savedActive } ?: tabRecords.first()
+            activateRecord(target)
+        } else {
+            val legacyUrl = prefs.getString(KEY_LAST_URL, "").orEmpty()
+            val legacyTitle = prefs.getString(KEY_LAST_TITLE, "تبويب جديد").orEmpty().ifBlank { "تبويب جديد" }
+            val first = TabRecord(UUID.randomUUID().toString(), legacyUrl, legacyTitle)
+            tabRecords.add(first)
+            activateRecord(first)
+        }
+        publishTabs()
+    }
+
+    private fun activeRecord(): TabRecord {
+        return tabRecords.firstOrNull { it.id == activeTabId } ?: run {
+            val created = TabRecord(UUID.randomUUID().toString(), "", "تبويب جديد")
+            tabRecords.add(created)
+            activeTabId = created.id
+            created
+        }
+    }
+
+    private fun activateRecord(rec: TabRecord) {
+        activeTabId = rec.id
+        currentUrl = rec.url
+        addressInput = rec.url
+        currentTitle = rec.title
+        canGoBack = rec.webView?.canGoBack() == true
+        canGoForward = rec.webView?.canGoForward() == true
+        loadProgress = 0
+        publishTabs()
+    }
+
+    private fun publishTabs() {
+        tabs = tabRecords.map { BrowserTabSummary(it.id, it.url, it.title) }
+    }
+
+    fun openNewTab(initialUrl: String = "") {
+        if (tabRecords.size >= MAX_TABS) {
+            val oldest = tabRecords.firstOrNull { it.id != activeTabId }
+            if (oldest != null) closeTab(oldest.id)
+        }
+        val normalized = if (initialUrl.isNotBlank()) normalizeInputToUrl(initialUrl) else ""
+        val rec = TabRecord(
+            id = UUID.randomUUID().toString(),
+            url = normalized,
+            title = if (normalized.isBlank()) "تبويب جديد" else hostOf(normalized).ifBlank { "تبويب جديد" }
+        )
+        tabRecords.add(rec)
+        activateRecord(rec)
+        showTabsSheet = false
+        persistTabs()
+    }
+
+    fun switchTab(tabId: String) {
+        val rec = tabRecords.firstOrNull { it.id == tabId } ?: return
+        activateRecord(rec)
+        showTabsSheet = false
+        persistTabs()
+    }
+
+    fun closeTab(tabId: String) {
+        val idx = tabRecords.indexOfFirst { it.id == tabId }
+        if (idx < 0) return
+        val removed = tabRecords.removeAt(idx)
+        removed.webView?.let { wv ->
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.destroy()
+        }
+        if (tabRecords.isEmpty()) {
+            val fresh = TabRecord(UUID.randomUUID().toString(), "", "تبويب جديد")
+            tabRecords.add(fresh)
+            activateRecord(fresh)
+        } else if (removed.id == activeTabId) {
+            val next = tabRecords[idx.coerceAtMost(tabRecords.lastIndex)]
+            activateRecord(next)
+        } else {
+            publishTabs()
+        }
+        persistTabs()
+    }
+
+    fun isCurrentBookmarked(): Boolean {
+        val u = currentUrl.trim()
+        return u.startsWith("http") && bookmarks.any { it.url == u }
+    }
+
+    fun toggleBookmarkCurrent() {
+        val u = currentUrl.trim()
+        if (!u.startsWith("http")) return
+        val exists = bookmarks.any { it.url == u }
+        val updated = if (exists) {
+            bookmarks.filterNot { it.url == u }
+        } else {
+            val label = currentTitle.ifBlank { hostOf(u).ifBlank { u } }.take(45)
+            listOf(BrowserBookmark(u, label)) + bookmarks.take(29)
+        }
+        bookmarks = updated
+        saveBookmarks(updated)
+        onStatusMessageCallback?.invoke(if (exists) "تمت إزالة الصفحة من المفضلة." else "تمت إضافة الصفحة إلى المفضلة.")
+    }
+
+    fun removeBookmark(url: String) {
+        val updated = bookmarks.filterNot { it.url == url }
+        bookmarks = updated
+        saveBookmarks(updated)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
+    fun obtainWebView(activityContext: Context, tabId: String): WebView {
+        val rec = tabRecords.firstOrNull { it.id == tabId } ?: activeRecord()
+        val existing = rec.webView
         if (existing != null) {
             (existing.parent as? ViewGroup)?.removeView(existing)
+            if (!rec.loadedOnce && rec.url.startsWith("http")) {
+                rec.loadedOnce = true
+                existing.loadUrl(rec.url)
+            }
             return existing
         }
 
@@ -291,15 +470,19 @@ class SmartBrowserStateHolder(appContext: Context) {
                 userAgentString = if (desktopMode) DESKTOP_CHROME_UA else MOBILE_CHROME_UA
             }
 
+            addJavascriptInterface(NaqelBlobJsBridge(), "NaqelBridge")
+
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    loadProgress = newProgress
+                    if (activeTabId == rec.id) loadProgress = newProgress
                 }
 
                 override fun onReceivedTitle(view: WebView?, title: String?) {
                     if (!title.isNullOrBlank()) {
-                        currentTitle = title
-                        prefs.edit().putString(KEY_LAST_TITLE, title).apply()
+                        rec.title = title
+                        if (activeTabId == rec.id) currentTitle = title
+                        publishTabs()
+                        persistTabs()
                     }
                 }
             }
@@ -307,19 +490,25 @@ class SmartBrowserStateHolder(appContext: Context) {
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     if (!url.isNullOrBlank() && url != "about:blank") {
-                        currentUrl = url
-                        addressInput = url
-                        prefs.edit().putString(KEY_LAST_URL, url).apply()
+                        rec.url = url
+                        if (activeTabId == rec.id) {
+                            currentUrl = url
+                            addressInput = url
+                            canGoBack = view?.canGoBack() == true
+                            canGoForward = view?.canGoForward() == true
+                        }
+                        publishTabs()
+                        persistTabs()
                     }
-                    canGoBack = view?.canGoBack() == true
-                    canGoForward = view?.canGoForward() == true
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    canGoBack = view?.canGoBack() == true
-                    canGoForward = view?.canGoForward() == true
+                    if (activeTabId == rec.id) {
+                        canGoBack = view?.canGoBack() == true
+                        canGoForward = view?.canGoForward() == true
+                    }
                     runCatching { CookieManager.getInstance().flush() }
-                    scanPageDom()
+                    scanPageDom(view)
                 }
 
                 override fun shouldInterceptRequest(
@@ -343,53 +532,165 @@ class SmartBrowserStateHolder(appContext: Context) {
             setDownloadListener { dlUrl, _, contentDisposition, mimetype, contentLength ->
                 val guessed = URLUtil.guessFileName(dlUrl, contentDisposition, mimetype)
                 val ext = guessed.substringAfterLast('.', "mp4").lowercase(Locale.US)
-                val mime = mimetype.orEmpty().ifBlank { "application/octet-stream" }
+                val mime = mimetype.orEmpty().ifBlank { "video/mp4" }
                 post {
-                    registerCandidate(
-                        rawUrl = dlUrl,
-                        extHint = ext,
-                        mimeHint = mime,
-                        sizeHint = contentLength.coerceAtLeast(0L),
-                        explicitName = guessed
-                    )
-                    showDetectedSheet = true
+                    if (dlUrl.startsWith("blob:", ignoreCase = true)) {
+                        captureBlobUrl(dlUrl, guessed, mime, "phone")
+                    } else {
+                        registerCandidate(
+                            rawUrl = dlUrl,
+                            extHint = ext,
+                            mimeHint = mime,
+                            sizeHint = contentLength.coerceAtLeast(0L),
+                            explicitName = guessed
+                        )
+                        showDetectedSheet = true
+                    }
                 }
             }
         }
 
-        webView = wv
-        if (!initialLoadDone && currentUrl.startsWith("http")) {
-            initialLoadDone = true
-            wv.loadUrl(currentUrl)
+        rec.webView = wv
+        if (!rec.loadedOnce && rec.url.startsWith("http")) {
+            rec.loadedOnce = true
+            wv.loadUrl(rec.url)
         }
         return wv
+    }
+
+    fun captureBlobUrl(blobUrl: String, fileName: String, mimeType: String, targetDest: String) {
+        val wv = activeRecord().webView ?: return
+        isCapturingBlob = true
+        val safeUrl = JSONObject.quote(blobUrl)
+        val safeName = JSONObject.quote(fileName.ifBlank { "flow_video_${System.currentTimeMillis() % 100000}.mp4" })
+        val safeMime = JSONObject.quote(mimeType.ifBlank { "video/mp4" })
+        val safeDest = JSONObject.quote(targetDest)
+        val js = """
+            (function(){
+              fetch($safeUrl).then(function(r){ return r.blob(); }).then(function(b){
+                var reader = new FileReader();
+                reader.onloadend = function(){
+                  if (window.NaqelBridge && reader.result) {
+                    window.NaqelBridge.onBlobCaptured(reader.result, $safeName, b.type || $safeMime, $safeDest);
+                  }
+                };
+                reader.onerror = function(){
+                  if (window.NaqelBridge) window.NaqelBridge.onBlobError("تعذّر قراءة بيانات الملف من المتصفح.");
+                };
+                reader.readAsDataURL(b);
+              }).catch(function(e){
+                if (window.NaqelBridge) window.NaqelBridge.onBlobError("تعذّر التقاط رابط blob: " + (e && e.message ? e.message : ""));
+              });
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(js, null)
+    }
+
+    private inner class NaqelBlobJsBridge {
+        @JavascriptInterface
+        fun onBlobCaptured(dataUrl: String, rawFileName: String, rawMime: String, targetDest: String) {
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val b64 = dataUrl.substringAfter("base64,", "")
+                        if (b64.isBlank()) return@runCatching null
+                        val bytes = Base64.decode(b64, Base64.DEFAULT)
+                        if (bytes.isEmpty()) return@runCatching null
+
+                        val mime = rawMime.substringBefore(';').trim().ifBlank { "video/mp4" }
+                        val ext = when {
+                            mime.contains("webm") -> "webm"
+                            mime.contains("mp4") -> "mp4"
+                            mime.contains("mpeg") -> "mp3"
+                            mime.contains("audio") -> "m4a"
+                            mime.contains("pdf") -> "pdf"
+                            mime.contains("zip") -> "zip"
+                            else -> rawFileName.substringAfterLast('.', "mp4").lowercase(Locale.US)
+                        }
+                        val cleanBase = rawFileName
+                            .substringBeforeLast('.')
+                            .replace(Regex("[^\\p{L}\\p{N}\\s._-]"), "")
+                            .trim()
+                            .ifBlank { "naqel_video_${System.currentTimeMillis() % 100000}" }
+                        val finalName = "$cleanBase.$ext"
+
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, finalName)
+                            put(MediaStore.Downloads.MIME_TYPE, mime)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/ناقل")
+                                put(MediaStore.Downloads.IS_PENDING, 1)
+                            }
+                        }
+                        val resolver = context.contentResolver
+                        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@runCatching null
+                        resolver.openOutputStream(uri)?.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        } ?: return@runCatching null
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            values.clear()
+                            values.put(MediaStore.Downloads.IS_PENDING, 0)
+                            resolver.update(uri, values, null, null)
+                        }
+                        Triple(uri.toString(), finalName, Pair(mime, bytes.size.toLong()))
+                    }.getOrNull()
+                }
+                isCapturingBlob = false
+                if (saved != null) {
+                    val (uriStr, finalName, meta) = saved
+                    onBlobFileSavedCallback?.invoke(uriStr, finalName, meta.first, meta.second, targetDest)
+                } else {
+                    onStatusMessageCallback?.invoke("تعذّر حفظ ملف المتصفح المؤقت (blob).")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onBlobError(msg: String) {
+            scope.launch {
+                isCapturingBlob = false
+                onStatusMessageCallback?.invoke(msg.ifBlank { "تعذّر التقاط الملف من المتصفح." })
+            }
+        }
     }
 
     fun navigate(rawInput: String) {
         val target = normalizeInputToUrl(rawInput)
         if (target.isBlank()) return
+        val rec = activeRecord()
+        rec.url = target
+        if (rec.title == "تبويب جديد") rec.title = hostOf(target).ifBlank { target }
         currentUrl = target
         addressInput = target
-        prefs.edit().putString(KEY_LAST_URL, target).apply()
-        initialLoadDone = true
-        webView?.loadUrl(target)
+        currentTitle = rec.title
+        rec.loadedOnce = true
+        rec.webView?.loadUrl(target)
+        publishTabs()
+        persistTabs()
     }
 
     fun goHomeSpeedDial() {
+        val rec = activeRecord()
+        rec.url = ""
+        rec.title = "تبويب جديد"
+        rec.loadedOnce = false
         currentUrl = ""
         addressInput = ""
-        currentTitle = "المتصفح الذكي"
+        currentTitle = "تبويب جديد"
         loadProgress = 0
-        prefs.edit().remove(KEY_LAST_URL).putString(KEY_LAST_TITLE, "المتصفح الذكي").apply()
+        publishTabs()
+        persistTabs()
     }
 
     fun goBack(): Boolean {
-        val wv = webView
-        if (wv != null && currentUrl.isNotBlank() && wv.canGoBack()) {
+        val rec = activeRecord()
+        val wv = rec.webView
+        if (wv != null && rec.url.isNotBlank() && wv.canGoBack()) {
             wv.goBack()
             return true
         }
-        if (currentUrl.isNotBlank()) {
+        if (rec.url.isNotBlank()) {
             goHomeSpeedDial()
             return true
         }
@@ -397,20 +698,23 @@ class SmartBrowserStateHolder(appContext: Context) {
     }
 
     fun goForward() {
-        webView?.takeIf { it.canGoForward() }?.goForward()
+        activeRecord().webView?.takeIf { it.canGoForward() }?.goForward()
     }
 
     fun reload() {
-        if (currentUrl.isNotBlank()) webView?.reload()
+        val rec = activeRecord()
+        if (rec.url.isNotBlank()) rec.webView?.reload()
     }
 
     fun toggleDesktopMode() {
         desktopMode = !desktopMode
         prefs.edit().putBoolean(KEY_DESKTOP_MODE, desktopMode).apply()
-        webView?.let { wv ->
-            wv.settings.userAgentString = if (desktopMode) DESKTOP_CHROME_UA else MOBILE_CHROME_UA
-            if (currentUrl.isNotBlank()) wv.reload()
+        val ua = if (desktopMode) DESKTOP_CHROME_UA else MOBILE_CHROME_UA
+        tabRecords.forEach { rec ->
+            rec.webView?.settings?.userAgentString = ua
         }
+        val active = activeRecord()
+        if (active.url.isNotBlank()) active.webView?.reload()
     }
 
     fun clearDetected() {
@@ -419,15 +723,15 @@ class SmartBrowserStateHolder(appContext: Context) {
         saveDetected(emptyList())
     }
 
-    fun scanPageDom() {
-        val wv = webView ?: return
+    fun scanPageDom(targetView: WebView? = activeRecord().webView) {
+        val wv = targetView ?: return
         if (currentUrl.isBlank()) return
         val js = """
             (function(){
               var out = [];
-              document.querySelectorAll('video, audio, source').forEach(function(el){
-                var s = el.currentSrc || el.src || el.getAttribute('src');
-                if (s && s.indexOf('http') === 0) out.push(s);
+              document.querySelectorAll('video, audio, source, a[download]').forEach(function(el){
+                var s = el.currentSrc || el.src || el.href || el.getAttribute('src') || el.getAttribute('href');
+                if (s && (s.indexOf('http') === 0 || s.indexOf('blob:') === 0)) out.push(s);
               });
               return out.join('\n');
             })();
@@ -438,10 +742,12 @@ class SmartBrowserStateHolder(appContext: Context) {
                 ?.replace("\\/", "/")
                 ?.replace("\\u0026", "&")
                 .orEmpty()
-            cleaned.lines().map { it.trim() }.filter { it.startsWith("http") }.forEach { foundUrl ->
-                val hit = looksLikeMediaOrFileUrl(foundUrl) ?: ("mp4" to "video/mp4")
-                registerCandidate(foundUrl, hit.first, hit.second)
-            }
+            cleaned.lines().map { it.trim() }
+                .filter { it.startsWith("http") || it.startsWith("blob:") }
+                .forEach { foundUrl ->
+                    val hit = looksLikeMediaOrFileUrl(foundUrl) ?: ("mp4" to "video/mp4")
+                    registerCandidate(foundUrl, hit.first, hit.second)
+                }
         }
     }
 
@@ -454,7 +760,9 @@ class SmartBrowserStateHolder(appContext: Context) {
     ) {
         val cleanKey = rawUrl.substringBefore("&bytestart=").substringBefore("&range=")
         if (!seenKeys.add(cleanKey)) return
-        val cookies = runCatching { CookieManager.getInstance().getCookie(rawUrl).orEmpty() }.getOrDefault("")
+        val cookies = if (rawUrl.startsWith("http")) {
+            runCatching { CookieManager.getInstance().getCookie(rawUrl).orEmpty() }.getOrDefault("")
+        } else ""
         val referer = currentUrl
         val isAudio = mimeHint.startsWith("audio/") || extHint in setOf("mp3", "m4a", "ogg", "wav")
         val title = explicitName.ifBlank { guessFileName(rawUrl, currentTitle, extHint) }
@@ -472,7 +780,7 @@ class SmartBrowserStateHolder(appContext: Context) {
         detectedItems = updated
         saveDetected(updated)
 
-        if (sizeHint <= 0L && extHint != "m3u8") {
+        if (sizeHint <= 0L && extHint != "m3u8" && rawUrl.startsWith("http")) {
             val ua = if (desktopMode) DESKTOP_CHROME_UA else MOBILE_CHROME_UA
             scope.launch {
                 val (probedLen, probedMime) = probeMediaMeta(rawUrl, cookies, referer, ua)
@@ -500,27 +808,63 @@ class SmartBrowserStateHolder(appContext: Context) {
 
     fun persistOnPause() {
         runCatching { CookieManager.getInstance().flush() }
+        persistTabs()
         prefs.edit()
             .putString(KEY_LAST_URL, currentUrl)
             .putString(KEY_LAST_TITLE, currentTitle)
             .putBoolean(KEY_DESKTOP_MODE, desktopMode)
             .apply()
         saveDetected(detectedItems)
+        saveBookmarks(bookmarks)
     }
 
     fun destroyWebView() {
         persistOnPause()
-        webView?.let { wv ->
-            (wv.parent as? ViewGroup)?.removeView(wv)
-            wv.destroy()
+        tabRecords.forEach { rec ->
+            rec.webView?.let { wv ->
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.destroy()
+            }
+            rec.webView = null
         }
-        webView = null
     }
+
+    private fun persistTabs() {
+        runCatching {
+            val arr = JSONArray()
+            tabRecords.forEach { rec ->
+                arr.put(JSONObject().put("id", rec.id).put("url", rec.url).put("title", rec.title))
+            }
+            prefs.edit()
+                .putString(KEY_TABS_JSON, arr.toString())
+                .putString(KEY_ACTIVE_TAB_ID, activeTabId)
+                .apply()
+        }
+    }
+
+    private fun saveBookmarks(items: List<BrowserBookmark>) {
+        runCatching {
+            val arr = JSONArray()
+            items.forEach { b -> arr.put(JSONObject().put("url", b.url).put("title", b.title)) }
+            prefs.edit().putString(KEY_BOOKMARKS_JSON, arr.toString()).apply()
+        }
+    }
+
+    private fun loadSavedBookmarks(): List<BrowserBookmark> = runCatching {
+        val raw = prefs.getString(KEY_BOOKMARKS_JSON, "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        val arr = JSONArray(raw)
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val u = o.optString("url")
+            if (u.startsWith("http")) BrowserBookmark(u, o.optString("title", u)) else null
+        }
+    }.getOrDefault(emptyList())
 
     private fun saveDetected(items: List<DetectedMediaItem>) {
         runCatching {
             val arr = JSONArray()
-            items.take(25).forEach { item ->
+            items.filter { it.url.startsWith("http") }.take(25).forEach { item ->
                 arr.put(
                     JSONObject()
                         .put("url", item.url)
@@ -566,13 +910,22 @@ class SmartBrowserStateHolder(appContext: Context) {
 @Composable
 fun SmartBrowserScreen(
     controller: SmartBrowserStateHolder,
-    onTransferDetected: (DetectedMediaItem, String) -> Unit
+    onTransferDetected: (DetectedMediaItem, String) -> Unit,
+    onBlobFileSaved: (savedUri: String, fileName: String, mimeType: String, sizeBytes: Long, destination: String) -> Unit,
+    onStatusMessage: (String) -> Unit
 ) {
     val ctx = LocalContext.current
 
-    BackHandler(enabled = controller.showDetectedSheet || controller.currentUrl.isNotBlank()) {
+    DisposableEffect(controller) {
+        controller.onBlobFileSavedCallback = onBlobFileSaved
+        controller.onStatusMessageCallback = onStatusMessage
+        onDispose { }
+    }
+
+    BackHandler(enabled = controller.showDetectedSheet || controller.showTabsSheet || controller.currentUrl.isNotBlank()) {
         when {
             controller.showDetectedSheet -> controller.showDetectedSheet = false
+            controller.showTabsSheet -> controller.showTabsSheet = false
             else -> controller.goBack()
         }
     }
@@ -605,6 +958,25 @@ fun SmartBrowserScreen(
                         tint = if (controller.currentUrl.isBlank()) BrandBlue else TextSecondary,
                         modifier = Modifier.size(20.dp)
                     )
+                }
+
+                // Multi-Tab Switcher Badge
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(1.2.dp, BrandBlue.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clickable { controller.showTabsSheet = true }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            "${controller.tabs.size}",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = BrandBlue
+                        )
+                    }
                 }
 
                 // Unclipped Address / Search Field
@@ -684,7 +1056,7 @@ fun SmartBrowserScreen(
                 }
             }
 
-            // Secondary Nav + Quick Bar (only when browsing a page)
+            // Secondary Nav + Bookmark + Desktop Mode Bar (when browsing a page)
             if (controller.currentUrl.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Row(
@@ -702,6 +1074,15 @@ fun SmartBrowserScreen(
                     }
                     IconButton(onClick = { controller.reload() }, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
+                    }
+                    val bookmarked = controller.isCurrentBookmarked()
+                    IconButton(onClick = { controller.toggleBookmarkCurrent() }, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            if (bookmarked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                            contentDescription = null,
+                            tint = if (bookmarked) Color(0xFFFBBF24) else TextSecondary,
+                            modifier = Modifier.size(17.dp)
+                        )
                     }
                     Surface(
                         shape = RoundedCornerShape(7.dp),
@@ -745,25 +1126,32 @@ fun SmartBrowserScreen(
                 }
             }
 
-            if (controller.loadProgress in 1..99 && controller.currentUrl.isNotBlank()) {
+            if ((controller.loadProgress in 1..99 && controller.currentUrl.isNotBlank()) || controller.isCapturingBlob) {
                 Spacer(Modifier.height(5.dp))
-                LinearProgressIndicator(
-                    progress = { controller.loadProgress / 100f },
-                    modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = BrandBlue,
-                    trackColor = CardBorder
-                )
+                if (controller.isCapturingBlob) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                        color = StatusGreen,
+                        trackColor = CardBorder
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { controller.loadProgress / 100f },
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                        color = BrandBlue,
+                        trackColor = CardBorder
+                    )
+                }
             }
         }
 
-        // Main Browser Content Area (Instant Speed Dial OR Live Hardware-Accelerated WebView)
+        // Main Browser Content Area (Instant Speed Dial OR Live Hardware-Accelerated WebView per activeTabId)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
             if (controller.currentUrl.isBlank()) {
-                // Ultra-fast instant Speed Dial Home
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -779,10 +1167,64 @@ fun SmartBrowserScreen(
                         )
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            "تصفح أي منصة أو ابحث في جوجل، وسيلتقط التطبيق الفيديوهات والملفات تلقائياً بحجمها الحقيقي مع حفظ جلسة الدخول.",
+                            "تصفح أي منصة بتعدد التبويبات والمفضلة، وسيلتقط التطبيق الفيديوهات وروابط blob تلقائياً بحجمها الحقيقي مع حفظ جلسة الدخول.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
+                    }
+
+                    // Saved Bookmarks section
+                    if (controller.bookmarks.isNotEmpty()) {
+                        item {
+                            Text(
+                                "المفضلة المحفوظة",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFFFBBF24),
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                controller.bookmarks.forEach { bm ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = CardDark,
+                                        border = BorderStroke(1.dp, CardBorder),
+                                        modifier = Modifier.clickable { controller.navigate(bm.url) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Star, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(14.dp))
+                                            Text(
+                                                bm.title,
+                                                fontSize = 12.sp,
+                                                color = TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.widthIn(max = 140.dp)
+                                            )
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = null,
+                                                tint = TextMuted,
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clickable { controller.removeBookmark(bm.url) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     items(QUICK_SITES.chunked(2)) { pair ->
@@ -840,10 +1282,12 @@ fun SmartBrowserScreen(
                     item { Spacer(Modifier.height(64.dp)) }
                 }
             } else {
-                AndroidView(
-                    factory = { viewCtx -> controller.obtainWebView(viewCtx) },
-                    modifier = Modifier.fillMaxSize()
-                )
+                key(controller.activeTabId) {
+                    AndroidView(
+                        factory = { viewCtx -> controller.obtainWebView(viewCtx, controller.activeTabId) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
 
             // Always-visible Floating Detected Media Pill
@@ -872,7 +1316,9 @@ fun SmartBrowserScreen(
                         modifier = Modifier.size(17.dp)
                     )
                     Text(
-                        text = if (controller.detectedItems.isNotEmpty())
+                        text = if (controller.isCapturingBlob)
+                            "جارٍ التقاط الفيديو من المتصفح..."
+                        else if (controller.detectedItems.isNotEmpty())
                             "ملفات مكتشفة (${controller.detectedItems.size}) — عرض وتحميل"
                         else
                             "فحص الوسائط في هذه الصفحة",
@@ -883,6 +1329,99 @@ fun SmartBrowserScreen(
                 }
             }
         }
+    }
+
+    // Open Tabs Switcher Dialog
+    if (controller.showTabsSheet) {
+        AlertDialog(
+            onDismissRequest = { controller.showTabsSheet = false },
+            containerColor = CardDark,
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("التبويبات المفتوحة (${controller.tabs.size})", style = MaterialTheme.typography.titleMedium)
+                    Button(
+                        onClick = { controller.openNewTab() },
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color.Black),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("تبويب جديد", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            text = {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(controller.tabs, key = { it.id }) { tab ->
+                        val isActive = tab.id == controller.activeTabId
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isActive) AccentPillBg else SurfaceDark,
+                            border = BorderStroke(1.dp, if (isActive) BrandBlue else CardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { controller.switchTab(tab.id) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Public,
+                                    contentDescription = null,
+                                    tint = if (isActive) BrandBlue else TextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        tab.title.ifBlank { "تبويب جديد" },
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (tab.url.isNotBlank()) {
+                                        Text(
+                                            hostOf(tab.url).ifBlank { tab.url },
+                                            fontSize = 10.5.sp,
+                                            color = TextMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { controller.closeTab(tab.id) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { controller.showTabsSheet = false }) {
+                    Text("إغلاق", color = TextSecondary)
+                }
+            }
+        )
     }
 
     // Detected Media Sheet
@@ -919,6 +1458,7 @@ fun SmartBrowserScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(controller.detectedItems, key = { it.url }) { item ->
+                            val isBlob = item.url.startsWith("blob:", ignoreCase = true)
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = SurfaceDark,
@@ -943,8 +1483,13 @@ fun SmartBrowserScreen(
                                         Spacer(Modifier.width(6.dp))
                                         Surface(shape = RoundedCornerShape(5.dp), color = CardDark) {
                                             val sz = formatBrowserBytes(item.sizeBytes)
+                                            val badge = when {
+                                                isBlob -> "BLOB • ${item.ext.uppercase()}"
+                                                sz.isNotBlank() -> "${item.ext.uppercase()} • $sz"
+                                                else -> item.ext.uppercase()
+                                            }
                                             Text(
-                                                if (sz.isNotBlank()) "${item.ext.uppercase()} • $sz" else item.ext.uppercase(),
+                                                badge,
                                                 fontSize = 10.sp,
                                                 color = BrandBlue,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -958,7 +1503,8 @@ fun SmartBrowserScreen(
                                     ) {
                                         Button(
                                             onClick = {
-                                                onTransferDetected(item, "phone")
+                                                if (isBlob) controller.captureBlobUrl(item.url, item.title, item.mimeType, "phone")
+                                                else onTransferDetected(item, "phone")
                                                 controller.showDetectedSheet = false
                                             },
                                             shape = RoundedCornerShape(8.dp),
@@ -970,7 +1516,8 @@ fun SmartBrowserScreen(
                                         }
                                         OutlinedButton(
                                             onClick = {
-                                                onTransferDetected(item, "drive")
+                                                if (isBlob) controller.captureBlobUrl(item.url, item.title, item.mimeType, "drive")
+                                                else onTransferDetected(item, "drive")
                                                 controller.showDetectedSheet = false
                                             },
                                             shape = RoundedCornerShape(8.dp),
@@ -982,7 +1529,8 @@ fun SmartBrowserScreen(
                                         }
                                         OutlinedButton(
                                             onClick = {
-                                                onTransferDetected(item, "telegram")
+                                                if (isBlob) controller.captureBlobUrl(item.url, item.title, item.mimeType, "telegram")
+                                                else onTransferDetected(item, "telegram")
                                                 controller.showDetectedSheet = false
                                             },
                                             shape = RoundedCornerShape(8.dp),

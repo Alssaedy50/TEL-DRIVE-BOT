@@ -169,7 +169,9 @@ class MainActivity : ComponentActivity() {
                                         controller = browserController,
                                         onTransferDetected = { item, dest ->
                                             viewModel.startBrowserMediaTransfer(item, dest)
-                                        }
+                                        },
+                                        onBlobFileSaved = viewModel::handleSavedBlobTransfer,
+                                        onStatusMessage = viewModel::showMessage
                                     )
                                     2 -> JobsScreen(
                                         jobs = state.jobs,
