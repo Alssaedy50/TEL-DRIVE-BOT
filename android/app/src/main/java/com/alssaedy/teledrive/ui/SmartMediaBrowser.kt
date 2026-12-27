@@ -119,6 +119,7 @@ private const val KEY_PROXY_HOST = "proxy_host"
 private const val KEY_PROXY_PORT = "proxy_port"
 private const val KEY_PROXY_USER = "proxy_user"
 private const val KEY_PROXY_PASS = "proxy_pass"
+private const val KEY_PAGE_ZOOM = "page_zoom_percent"
 private const val KEY_DETECTED_JSON = "detected_json"
 private const val KEY_TABS_JSON = "tabs_json"
 private const val KEY_ACTIVE_TAB_ID = "active_tab_id"
@@ -311,6 +312,7 @@ class SmartBrowserStateHolder(appContext: Context) {
     var proxyUser by mutableStateOf(prefs.getString(KEY_PROXY_USER, "").orEmpty())
     var proxyPass by mutableStateOf(prefs.getString(KEY_PROXY_PASS, "").orEmpty())
     var showProxyDialog by mutableStateOf(false)
+    var pageZoom by mutableIntStateOf(prefs.getInt(KEY_PAGE_ZOOM, 100).coerceIn(50, 150))
 
     var detectedItems by mutableStateOf<List<DetectedMediaItem>>(loadSavedDetected())
     var bookmarks by mutableStateOf<List<BrowserBookmark>>(loadSavedBookmarks())
@@ -639,6 +641,10 @@ class SmartBrowserStateHolder(appContext: Context) {
                         canGoForward = view?.canGoForward() == true
                     }
                     runCatching { CookieManager.getInstance().flush() }
+                    if (view != null && pageZoom != 100) {
+                        applyZoomToWebView(view, pageZoom)
+                        view.postDelayed({ applyZoomToWebView(view, pageZoom) }, 700L)
+                    }
                     scanPageDom(view)
                 }
 
@@ -849,6 +855,28 @@ class SmartBrowserStateHolder(appContext: Context) {
         }
         val active = activeRecord()
         if (active.url.isNotBlank()) active.webView?.reload()
+    }
+
+    fun setPageZoomPercent(newZoom: Int) {
+        val clamped = newZoom.coerceIn(50, 150)
+        pageZoom = clamped
+        prefs.edit().putInt(KEY_PAGE_ZOOM, clamped).apply()
+        tabRecords.forEach { rec ->
+            rec.webView?.let { applyZoomToWebView(it, clamped) }
+        }
+    }
+
+    fun zoomOut() = setPageZoomPercent(pageZoom - 10)
+    fun zoomIn() = setPageZoomPercent(pageZoom + 10)
+    fun resetZoom() = setPageZoomPercent(100)
+
+    fun applyZoomToWebView(wv: WebView, zoomPercent: Int = pageZoom) {
+        runCatching {
+            val z = zoomPercent.coerceIn(50, 150)
+            wv.settings.textZoom = 100
+            val js = "(function(){ if(document && document.documentElement){ document.documentElement.style.zoom = '${z}%'; } })();"
+            wv.evaluateJavascript(js, null)
+        }
     }
 
     fun clearDetected() {
@@ -1072,48 +1100,30 @@ fun SmartBrowserScreen(
             .fillMaxSize()
             .background(SurfaceDark)
     ) {
-        // Clean, compact, unclipped Top Browser Bar
+        // Single-Row Compact Chrome-Style Top Bar (Search + Tabs + Media Badge + Popup Menu)
+        var showOptionsMenu by remember { mutableStateOf(false) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(CardDark)
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 // Home Speed Dial button
                 IconButton(
                     onClick = { controller.goHomeSpeedDial() },
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(30.dp)
                 ) {
                     Icon(
                         Icons.Rounded.Apps,
                         contentDescription = null,
                         tint = if (controller.currentUrl.isBlank()) BrandBlue else TextSecondary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
-                }
-
-                // Multi-Tab Switcher Badge
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = SurfaceDark,
-                    border = BorderStroke(1.2.dp, BrandBlue.copy(alpha = 0.65f)),
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clickable { controller.showTabsSheet = true }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            "${controller.tabs.size}",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = BrandBlue
-                        )
-                    }
                 }
 
                 // Unclipped Address / Search Field
@@ -1123,7 +1133,7 @@ fun SmartBrowserScreen(
                     border = BorderStroke(1.dp, CardBorder),
                     modifier = Modifier
                         .weight(1f)
-                        .height(40.dp)
+                        .height(38.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -1139,7 +1149,7 @@ fun SmartBrowserScreen(
                                 if (controller.addressInput.isEmpty()) {
                                     Text(
                                         "ابحث أو الصق رابط أي موقع...",
-                                        fontSize = 12.5.sp,
+                                        fontSize = 12.sp,
                                         color = TextMuted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1151,7 +1161,7 @@ fun SmartBrowserScreen(
                                     singleLine = true,
                                     textStyle = TextStyle(
                                         color = TextPrimary,
-                                        fontSize = 13.sp
+                                        fontSize = 12.5.sp
                                     ),
                                     cursorBrush = SolidColor(BrandBlue),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
@@ -1166,9 +1176,9 @@ fun SmartBrowserScreen(
                         if (controller.addressInput.isNotEmpty()) {
                             IconButton(
                                 onClick = { controller.addressInput = "" },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(26.dp)
                             ) {
-                                Icon(Icons.Rounded.Close, contentDescription = null, tint = TextMuted, modifier = Modifier.size(15.dp))
+                                Icon(Icons.Rounded.Close, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
                             }
                         } else {
                             IconButton(
@@ -1177,180 +1187,352 @@ fun SmartBrowserScreen(
                                     val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty().trim()
                                     if (clip.isNotBlank()) controller.navigate(clip)
                                 },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(26.dp)
                             ) {
-                                Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(15.dp))
+                                Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(14.dp))
                             }
                         }
 
                         IconButton(
                             onClick = { controller.navigate(controller.addressInput) },
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(26.dp)
                         ) {
-                            Icon(Icons.Rounded.Search, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(17.dp))
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
-            }
 
-            // Secondary Nav + Bookmark + Desktop Mode Bar (when browsing a page)
-            if (controller.currentUrl.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Row(
+                // Compact Detected Media / Scan Icon (never covers webpage content)
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (controller.detectedItems.isNotEmpty()) BrandBlue else SurfaceDark,
+                    border = BorderStroke(1.dp, if (controller.detectedItems.isNotEmpty()) BrandBlue else CardBorder),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .height(30.dp)
+                        .clickable {
+                            controller.scanPageDom()
+                            controller.showDetectedSheet = true
+                        }
                 ) {
-                    IconButton(onClick = { controller.goBack() }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.ArrowForward, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
-                    }
-                    IconButton(onClick = { controller.goForward() }, enabled = controller.canGoForward, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.ArrowBack, contentDescription = null, tint = if (controller.canGoForward) TextPrimary else TextMuted, modifier = Modifier.size(16.dp))
-                    }
-                    IconButton(onClick = { controller.reload() }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
-                    }
-                    val bookmarked = controller.isCurrentBookmarked()
-                    IconButton(onClick = { controller.toggleBookmarkCurrent() }, modifier = Modifier.size(28.dp)) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
                         Icon(
-                            if (bookmarked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                            if (controller.detectedItems.isNotEmpty()) Icons.Rounded.Download else Icons.Rounded.TravelExplore,
                             contentDescription = null,
-                            tint = if (bookmarked) Color(0xFFFBBF24) else TextSecondary,
-                            modifier = Modifier.size(17.dp)
+                            tint = if (controller.detectedItems.isNotEmpty()) Color.Black else BrandBlue,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        if (controller.detectedItems.isNotEmpty()) {
+                            Text(
+                                "${controller.detectedItems.size}",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.Black
+                            )
+                        }
+                    }
+                }
+
+                // Multi-Tab Switcher Badge
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(1.2.dp, BrandBlue.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clickable { controller.showTabsSheet = true }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            "${controller.tabs.size}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = BrandBlue
                         )
                     }
+                }
+
+                // All-in-One Popup Menu Button on the same search bar line
+                Box {
                     IconButton(
-                        onClick = {
-                            val target = controller.currentUrl
-                            if (target.startsWith("http")) {
-                                runCatching {
-                                    val i = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
-                                        setPackage("com.android.chrome")
+                        onClick = { showOptionsMenu = true },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.MoreVert,
+                            contentDescription = null,
+                            tint = if (controller.smartBypassEnabled) StatusGreen else TextPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = showOptionsMenu,
+                        onDismissRequest = { showOptionsMenu = false },
+                        containerColor = CardDark,
+                        modifier = Modifier.width(250.dp)
+                    ) {
+                        // Top Quick Navigation Row (Back / Forward / Reload / Bookmark / Chrome)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { showOptionsMenu = false; controller.goBack() },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Rounded.ArrowForward, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(
+                                onClick = { showOptionsMenu = false; controller.goForward() },
+                                enabled = controller.canGoForward,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ArrowBack,
+                                    contentDescription = null,
+                                    tint = if (controller.canGoForward) TextPrimary else TextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { showOptionsMenu = false; controller.reload() },
+                                enabled = controller.currentUrl.isNotBlank(),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = if (controller.currentUrl.isNotBlank()) TextPrimary else TextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            val bookmarked = controller.isCurrentBookmarked()
+                            IconButton(
+                                onClick = { showOptionsMenu = false; controller.toggleBookmarkCurrent() },
+                                enabled = controller.currentUrl.startsWith("http"),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    if (bookmarked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                    contentDescription = null,
+                                    tint = if (bookmarked) Color(0xFFFBBF24) else TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    showOptionsMenu = false
+                                    val target = controller.currentUrl
+                                    if (target.startsWith("http")) {
+                                        runCatching {
+                                            val i = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                                                setPackage("com.android.chrome")
+                                            }
+                                            ctx.startActivity(i)
+                                        }.onFailure {
+                                            runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
+                                        }
                                     }
-                                    ctx.startActivity(i)
-                                }.onFailure {
-                                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
+                                },
+                                enabled = controller.currentUrl.startsWith("http"),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.OpenInBrowser,
+                                    contentDescription = null,
+                                    tint = if (controller.currentUrl.startsWith("http")) BrandBlue else TextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = CardBorder)
+
+                        // Page & Font Zoom Row (50% .. 150%)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.FormatSize, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(17.dp))
+                                Text("حجم الصفحة والخط", fontSize = 12.sp, color = TextPrimary)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = SurfaceDark,
+                                    border = BorderStroke(1.dp, CardBorder),
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clickable { controller.zoomOut() }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.Remove, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                                Text(
+                                    "${controller.pageZoom}%",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (controller.pageZoom == 100) TextSecondary else BrandBlue,
+                                    modifier = Modifier
+                                        .clickable { controller.resetZoom() }
+                                        .padding(horizontal = 4.dp)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = SurfaceDark,
+                                    border = BorderStroke(1.dp, CardBorder),
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clickable { controller.zoomIn() }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.Add, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(15.dp))
+                                    }
                                 }
                             }
-                        },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.OpenInBrowser,
-                            contentDescription = null,
-                            tint = BrandBlue,
-                            modifier = Modifier.size(17.dp)
+                        }
+
+                        HorizontalDivider(color = CardBorder)
+
+                        // Scan Media in Page
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (controller.detectedItems.isNotEmpty())
+                                        "الملفات المكتشفة (${controller.detectedItems.size})"
+                                    else
+                                        "فحص الوسائط في هذه الصفحة",
+                                    fontSize = 12.5.sp,
+                                    color = TextPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (controller.detectedItems.isNotEmpty()) Icons.Rounded.Download else Icons.Rounded.TravelExplore,
+                                    contentDescription = null,
+                                    tint = BrandBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showOptionsMenu = false
+                                controller.scanPageDom()
+                                controller.showDetectedSheet = true
+                            }
                         )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(7.dp),
-                        color = BrandBlue.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.55f)),
-                        modifier = Modifier.clickable {
-                            val target = controller.currentUrl
-                            if (target.startsWith("http")) onSendPageToCloud(target)
-                        }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.CloudUpload,
-                                contentDescription = null,
-                                tint = BrandBlue,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                "نقل سحابي",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = BrandBlue
+
+                        // Send Current Page to Cloud
+                        if (controller.currentUrl.startsWith("http")) {
+                            DropdownMenuItem(
+                                text = { Text("نقل الصفحة الحالية سحابياً", fontSize = 12.5.sp, color = BrandBlue) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    showOptionsMenu = false
+                                    onSendPageToCloud(controller.currentUrl)
+                                }
                             )
                         }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(7.dp),
-                        color = if (controller.smartBypassEnabled) StatusGreen.copy(alpha = 0.16f) else SurfaceDark,
-                        border = BorderStroke(1.dp, if (controller.smartBypassEnabled) StatusGreen.copy(alpha = 0.65f) else CardBorder),
-                        modifier = Modifier.clickable { controller.toggleSmartBypass() }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.Shield,
-                                contentDescription = null,
-                                tint = if (controller.smartBypassEnabled) StatusGreen else TextMuted,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                controller.proxyBadgeLabel(),
-                                fontSize = 10.5.sp,
-                                color = if (controller.smartBypassEnabled) StatusGreen else TextSecondary
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = { controller.showProxyDialog = true },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.Tune,
-                            contentDescription = null,
-                            tint = if (controller.isCustomProxyActive()) StatusGreen else TextSecondary,
-                            modifier = Modifier.size(16.dp)
+
+                        // Desktop Mode Toggle
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (controller.desktopMode) "وضع سطح المكتب (مفعّل)" else "وضع سطح المكتب",
+                                    fontSize = 12.5.sp,
+                                    color = if (controller.desktopMode) BrandBlue else TextPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.DesktopWindows,
+                                    contentDescription = null,
+                                    tint = if (controller.desktopMode) BrandBlue else TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showOptionsMenu = false
+                                controller.toggleDesktopMode()
+                            }
                         )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(7.dp),
-                        color = if (controller.desktopMode) AccentPillBg else SurfaceDark,
-                        border = BorderStroke(1.dp, if (controller.desktopMode) AccentPillBorder else CardBorder),
-                        modifier = Modifier.clickable { controller.toggleDesktopMode() }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.DesktopWindows,
-                                contentDescription = null,
-                                tint = if (controller.desktopMode) BrandBlue else TextSecondary,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                "سطح المكتب",
-                                fontSize = 10.5.sp,
-                                color = if (controller.desktopMode) BrandBlue else TextSecondary
-                            )
-                        }
-                    }
-                    QUICK_SITES.take(5).forEach { site ->
-                        Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = SurfaceDark,
-                            border = BorderStroke(1.dp, CardBorder),
-                            modifier = Modifier.clickable { controller.navigate(site.url) }
-                        ) {
-                            Text(
-                                site.label,
-                                fontSize = 10.5.sp,
-                                color = TextPrimary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
+
+                        // Smart Bypass Toggle
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (controller.smartBypassEnabled) "${controller.proxyBadgeLabel()} (مفعّل)" else "عبور ذكي (متوقف)",
+                                    fontSize = 12.5.sp,
+                                    color = if (controller.smartBypassEnabled) StatusGreen else TextPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Shield,
+                                    contentDescription = null,
+                                    tint = if (controller.smartBypassEnabled) StatusGreen else TextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showOptionsMenu = false
+                                controller.toggleSmartBypass()
+                            }
+                        )
+
+                        // Custom Proxy Settings (HTTP / SOCKS5)
+                        DropdownMenuItem(
+                            text = { Text("إعدادات الوكيل (HTTP / SOCKS5)", fontSize = 12.5.sp, color = TextPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Tune,
+                                    contentDescription = null,
+                                    tint = if (controller.isCustomProxyActive()) StatusGreen else TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showOptionsMenu = false
+                                controller.showProxyDialog = true
+                            }
+                        )
+
+                        // New Tab
+                        DropdownMenuItem(
+                            text = { Text("تبويب جديد", fontSize = 12.5.sp, color = TextPrimary) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Add, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showOptionsMenu = false
+                                controller.openNewTab()
+                            }
+                        )
                     }
                 }
             }
 
             if ((controller.loadProgress in 1..99 && controller.currentUrl.isNotBlank()) || controller.isCapturingBlob) {
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(4.dp))
                 if (controller.isCapturingBlob) {
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth().height(2.dp),
@@ -1670,44 +1852,6 @@ fun SmartBrowserScreen(
                 }
             }
 
-            // Always-visible Floating Detected Media Pill
-            Surface(
-                shape = CircleShape,
-                color = if (controller.detectedItems.isNotEmpty()) BrandBlue else CardDark.copy(alpha = 0.94f),
-                border = if (controller.detectedItems.isEmpty()) BorderStroke(1.dp, AccentPillBorder) else null,
-                shadowElevation = 6.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 12.dp)
-                    .clickable {
-                        controller.scanPageDom()
-                        controller.showDetectedSheet = true
-                    }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = if (controller.detectedItems.isNotEmpty()) Icons.Rounded.Download else Icons.Rounded.TravelExplore,
-                        contentDescription = null,
-                        tint = if (controller.detectedItems.isNotEmpty()) Color.Black else BrandBlue,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Text(
-                        text = if (controller.isCapturingBlob)
-                            "جارٍ التقاط الفيديو من المتصفح..."
-                        else if (controller.detectedItems.isNotEmpty())
-                            "ملفات مكتشفة (${controller.detectedItems.size}) — عرض وتحميل"
-                        else
-                            "فحص الوسائط في هذه الصفحة",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (controller.detectedItems.isNotEmpty()) Color.Black else TextPrimary
-                    )
-                }
-            }
         }
     }
 
