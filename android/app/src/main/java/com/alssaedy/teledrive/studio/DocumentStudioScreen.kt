@@ -185,7 +185,7 @@ fun DocumentStudioScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(BgDark)
+            .background(SurfaceDark)
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         // Header
