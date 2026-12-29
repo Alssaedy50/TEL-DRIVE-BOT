@@ -63,7 +63,7 @@ jobs:
             curl -fsSL https://deno.land/install.sh | sh -s -- -y >/dev/null 2>&1 || true
           fi
           echo "$HOME/.deno/bin" >> "$GITHUB_PATH"
-          pip3 install --user --break-system-packages -q --upgrade yt-dlp bgutil-ytdlp-pot-provider || true
+          pip3 install --user --break-system-packages -q --upgrade yt-dlp bgutil-ytdlp-pot-provider img2pdf pillow || true
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           if ! command -v "$HOME/.local/bin/yt-dlp" >/dev/null 2>&1; then
             sudo curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp

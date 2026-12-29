@@ -18,6 +18,7 @@ import {
   saveJob,
   sendPushNotification,
 } from './firestore.js';
+import { buildLosslessPdfFromFiles, buildLosslessZipFromFiles } from './image-bundle.js';
 import { downloadMediaToTemp } from './media-resolver.js';
 import {
   editBotText,
@@ -393,6 +394,150 @@ async function runJob(job: TransferJob, signal: AbortSignal): Promise<void> {
         jobId: job.id,
       }, user.uid);
       return;
+    }
+
+    if (job.source === 'telegram_merge_pdf' || job.source === 'telegram_merge_zip') {
+      const items = Array.isArray(job.mergeItems) ? job.mergeItems : [];
+      if (items.length === 0) throw new Error('NO_MERGE_ITEMS');
+      const isPdf = job.source === 'telegram_merge_pdf';
+      const labelExt = isPdf ? 'PDF' : 'ZIP';
+      const useAutoCat = job.explicitFolder ? false : user.settings.autoCategorize;
+      const folder = await resolveTargetFolder(
+        user.uid,
+        job.driveFolderId || user.settings.defaultFolderId,
+        job.driveFolderName || user.settings.defaultFolderName,
+        isPdf ? 'application/pdf' : 'application/zip',
+        useAutoCat
+      );
+      job.driveFolderId = folder.id;
+      job.driveFolderName = folder.name;
+      await saveJob(job);
+
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'naqel-merge-'));
+      try {
+        const downloadedEntries: Array<{ path: string; name: string }> = new Array(items.length);
+        let doneCount = 0;
+        let lastNoticeAt = 0;
+
+        const downloadOne = async (idx: number) => {
+          const item = items[idx];
+          const safeName = String(item.fileName || `image_${idx + 1}.jpg`).replace(/[\\/:*?"<>|]/g, '_');
+          const localPath = path.join(tmpDir, `${String(idx + 1).padStart(4, '0')}_${safeName}`);
+          const fileSize = Number(item.fileSize || 0);
+          const useBotApi =
+            Boolean(item.telegramFileId) &&
+            (fileSize === 0 || fileSize <= CONFIG.botApiMaxDownloadBytes);
+          const pseudoJob: TransferJob = {
+            ...job,
+            telegramMessageId: item.telegramMessageId || job.telegramMessageId || null,
+            telegramFileId: item.telegramFileId || null,
+            totalBytes: fileSize,
+          };
+          const sourceStream = useBotApi
+            ? streamTelegramFileViaBotApi(item.telegramFileId!, signal)
+            : streamTelegramFileViaMtproto(pseudoJob, 0, signal);
+
+          const ws = fs.createWriteStream(localPath);
+          try {
+            for await (const chunk of sourceStream) {
+              if (signal.aborted) throw new Error('CANCELLED_BY_USER');
+              if (!ws.write(chunk)) {
+                await new Promise<void>((resolve) => ws.once('drain', resolve));
+              }
+            }
+          } finally {
+            await new Promise<void>((resolve, reject) => {
+              ws.on('finish', resolve);
+              ws.on('error', reject);
+              ws.end();
+            });
+          }
+          downloadedEntries[idx] = { path: localPath, name: safeName };
+          doneCount += 1;
+          const now = Date.now();
+          if (job.telegramChatId && job.botStatusMessageId && (now - lastNoticeAt > 3500 || doneCount === items.length)) {
+            lastNoticeAt = now;
+            await editBotText(
+              job.telegramChatId,
+              job.botStatusMessageId,
+              `جارٍ تجهيز ملف ${labelExt} (${job.fileName})…\nتم تنزيل ${doneCount} من ${items.length} صورة بالدقة الأصلية.`
+            ).catch(() => {});
+          }
+        };
+
+        // Download 3 images concurrently while preserving exact original order
+        const concurrency = 3;
+        let cursor = 0;
+        const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+          while (cursor < items.length) {
+            const myIdx = cursor++;
+            await downloadOne(myIdx);
+          }
+        });
+        await Promise.all(runners);
+
+        const validEntries = downloadedEntries.filter((e) => e && fs.existsSync(e.path));
+        if (validEntries.length === 0) throw new Error('NO_DOWNLOADED_IMAGES');
+
+        if (job.telegramChatId && job.botStatusMessageId) {
+          await editBotText(
+            job.telegramChatId,
+            job.botStatusMessageId,
+            `جارٍ دمج ${validEntries.length} صورة في ملف ${labelExt} واحد بدون فقدان جودة…`
+          ).catch(() => {});
+        }
+
+        const outPath = path.join(tmpDir, isPdf ? 'merged.pdf' : 'merged.zip');
+        const built = isPdf
+          ? await buildLosslessPdfFromFiles(validEntries.map((e) => e.path), outPath)
+          : await buildLosslessZipFromFiles(validEntries, outPath);
+
+        job.totalBytes = built.sizeBytes;
+        job.mimeType = isPdf ? 'application/pdf' : 'application/zip';
+        await saveJob(job);
+
+        const sessionUri = await createResumableUploadSession(
+          user.uid,
+          job.fileName,
+          job.mimeType,
+          folder.id,
+          built.sizeBytes,
+          signal
+        );
+        const fileStream = fs.createReadStream(outPath, { highWaterMark: 1024 * 1024 });
+        const uploaded = await streamChunksToDrive({
+          job,
+          sessionUri,
+          chunkSource: fileStream,
+          initialOffset: 0,
+          signal,
+          onProgress: (b, s) => reportProgress(b, s, folder.name),
+        });
+
+        job.status = 'completed';
+        job.bytesTransferred = built.sizeBytes;
+        job.driveFileId = uploaded.id;
+        job.driveWebViewLink = uploaded.webViewLink || null;
+        job.driveResumableUri = null;
+        await saveJob(job);
+
+        if (job.telegramChatId && job.botStatusMessageId) {
+          const linkLine = uploaded.webViewLink ? `\nالرابط: ${uploaded.webViewLink}` : '';
+          await editBotText(
+            job.telegramChatId,
+            job.botStatusMessageId,
+            `✅ تم دمج ${validEntries.length} صورة وحفظها بنجاح!\nالملف: ${job.fileName}\nالحجم: ${formatBytesAr(built.sizeBytes)}\nالمجلد: ${folder.name}${linkLine}`
+          );
+        }
+        await sendPushNotification(user.fcmToken, `اكتمل دمج ورفع ملف ${labelExt}`, `${job.fileName} (${validEntries.length} صورة)`, {
+          jobId: job.id,
+        }, user.uid);
+        return;
+      } finally {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch {}
+      }
     }
 
     if (job.source === 'drive_file') {

@@ -802,26 +802,86 @@ function buildEdgeSettingsView(user, origin, chatId, username) {
   return { text, reply_markup };
 }
 
-function buildTgBatchPickerView(items, folders, stack, user, shortId, page = 0) {
+function extractImageMetaFromUpdate(update) {
+  const msg = update && update.message;
+  if (!msg) return null;
+  const photo = Array.isArray(msg.photo) && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1] : null;
+  if (photo && photo.file_id) {
+    return {
+      telegramFileId: String(photo.file_id),
+      telegramMessageId: Number(msg.message_id || 0),
+      fileName: `photo_${msg.message_id || Date.now()}.jpg`,
+      mimeType: 'image/jpeg',
+      fileSize: Number(photo.file_size || 0),
+    };
+  }
+  const doc = msg.document;
+  if (doc && doc.file_id) {
+    const mime = String(doc.mime_type || '').toLowerCase();
+    const fname = String(doc.file_name || '');
+    const isImg = mime.startsWith('image/') || /\.(jpe?g|png|webp|gif|tiff?|bmp)$/i.test(fname);
+    if (isImg) {
+      return {
+        telegramFileId: String(doc.file_id),
+        telegramMessageId: Number(msg.message_id || 0),
+        fileName: fname || `image_${msg.message_id || Date.now()}.jpg`,
+        mimeType: mime || 'image/jpeg',
+        fileSize: Number(doc.file_size || 0),
+      };
+    }
+  }
+  return null;
+}
+
+function buildTgBatchPickerView(items, folders, stack, user, shortId, page = 0, mergeMode = 'none') {
   const sorted = [...(Array.isArray(items) ? items : [])].sort(
     (a, b) => Number(a.messageId || a.createdAt || 0) - Number(b.messageId || b.createdAt || 0)
   );
   const count = sorted.length;
+  const imageCount = sorted.filter((it) => Boolean(extractImageMetaFromUpdate(it.update))).length;
+  const effectiveMerge = imageCount >= 2 && (mergeMode === 'pdf' || mergeMode === 'zip') ? mergeMode : 'none';
   const current = Array.isArray(stack) && stack.length > 0 ? stack[stack.length - 1] : null;
   const pathLabel = Array.isArray(stack) && stack.length > 0 ? stack.map((x) => x.name).join(' / ') : 'درايف';
   const defName = user.settings?.defaultFolderName || 'ملفات تليجرام';
 
   const rows = [];
   if (current) {
-    const saveHereText = count > 1
+    const saveHereText = effectiveMerge === 'pdf'
+      ? `✅ دمج وحفظ PDF هنا (${current.name.slice(0, 18)})`
+      : effectiveMerge === 'zip'
+      ? `✅ دمج وحفظ ZIP هنا (${current.name.slice(0, 18)})`
+      : count > 1
       ? `✅ حفظ الكل هنا (${current.name.slice(0, 22)})`
       : `✅ حفظ هنا (${current.name.slice(0, 26)})`;
     rows.push([{ text: saveHereText, callback_data: `tgpick:${shortId}:cur` }]);
   } else {
-    const defText = count > 1
+    const defText = effectiveMerge === 'pdf'
+      ? `⭐ دمج PDF في الافتراضي (${defName.slice(0, 16)})`
+      : effectiveMerge === 'zip'
+      ? `⭐ دمج ZIP في الافتراضي (${defName.slice(0, 16)})`
+      : count > 1
       ? `⭐ الافتراضي للكل (${defName.slice(0, 22)})`
       : `⭐ الافتراضي (${defName.slice(0, 26)})`;
     rows.push([{ text: defText, callback_data: `tgpick:${shortId}:default` }]);
+  }
+
+  if (imageCount >= 2) {
+    if (effectiveMerge === 'pdf') {
+      rows.push([
+        { text: '✅ PDF مفعّل (إلغاء الدمج)', callback_data: `tgmode:${shortId}:none` },
+        { text: '📦 تبديل إلى ZIP', callback_data: `tgmode:${shortId}:zip` },
+      ]);
+    } else if (effectiveMerge === 'zip') {
+      rows.push([
+        { text: '📄 تبديل إلى PDF', callback_data: `tgmode:${shortId}:pdf` },
+        { text: '✅ ZIP مفعّل (إلغاء الدمج)', callback_data: `tgmode:${shortId}:none` },
+      ]);
+    } else {
+      rows.push([
+        { text: '📄 دمج في PDF (دقة أصلية)', callback_data: `tgmode:${shortId}:pdf` },
+        { text: '📦 دمج في ZIP', callback_data: `tgmode:${shortId}:zip` },
+      ]);
+    }
   }
 
   const list = Array.isArray(folders) ? folders : [];
@@ -874,6 +934,11 @@ function buildTgBatchPickerView(items, folders, stack, user, shortId, page = 0) 
     if (count > 4) {
       lines.push(`… و ${count - 4} ملفات أخرى`);
     }
+  }
+  if (effectiveMerge === 'pdf') {
+    lines.push(`📄 وضع الحفظ: دمج ${imageCount} صورة في ملف PDF واحد (بالدقة والمقاسات الأصلية).`);
+  } else if (effectiveMerge === 'zip') {
+    lines.push(`📦 وضع الحفظ: تجميع ${imageCount} صورة في ملف ZIP خام بدون ضغط.`);
   }
   if (Array.isArray(stack) && stack.length > 0) {
     lines.push('اختر مجلداً للحفظ أو اضغط 📂 لتصفح المجلدات الفرعية:');
@@ -1047,7 +1112,7 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
         const effectiveItems = batchItems.length > 0
           ? batchItems
           : [{ messageId: 0, label: pending.label || 'الملف', update: pending.update }];
-        const view = buildTgBatchPickerView(effectiveItems, folders, stack, user, shortId, nextPage);
+        const view = buildTgBatchPickerView(effectiveItems, folders, stack, user, shortId, nextPage, pending.mergeMode || 'none');
         await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
           chat_id: chatId,
           ...(msgId ? { message_id: msgId } : {}),
@@ -1096,7 +1161,7 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
         const effectiveItems = batchItems.length > 0
           ? batchItems
           : [{ messageId: 0, label: pending.label || 'الملف', update: pending.update }];
-        const view = buildTgBatchPickerView(effectiveItems, folders, stack, user, shortId);
+        const view = buildTgBatchPickerView(effectiveItems, folders, stack, user, shortId, 0, pending.mergeMode || 'none');
         await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
           chat_id: chatId,
           ...(msgId ? { message_id: msgId } : {}),
@@ -1106,6 +1171,40 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
       } catch {
         await tgApi(botToken, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'تعذّر قراءة المجلدات الفرعية.' });
       }
+      return true;
+    }
+
+    if (data.startsWith('tgmode:')) {
+      const parts = data.split(':');
+      const shortId = parts[1] || '';
+      const nextMode = parts[2] === 'pdf' || parts[2] === 'zip' ? parts[2] : 'none';
+      const pending = shortId ? await fsGet(env, `pending_tg_uploads/${shortId}`) : null;
+      const batchItems = shortId ? await fsList(env, `pending_tg_batches/${shortId}/items`, 100) : [];
+      if (!pending || (!pending.update && batchItems.length === 0)) {
+        await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+          chat_id: chatId,
+          ...(msgId ? { message_id: msgId } : {}),
+          text: 'انتهت صلاحية هذا الطلب، أعد إرسال الملف أو الرابط.',
+        });
+        return true;
+      }
+      const newExpires = Date.now() + 2 * 60 * 60 * 1000;
+      await Promise.all([
+        fsSet(env, `pending_tg_uploads/${shortId}`, { mergeMode: nextMode, expiresAt: newExpires }, true).catch(() => {}),
+        fsSet(env, `pending_tg_active/${chatId}`, { mergeMode: nextMode, updatedAt: Date.now(), expiresAt: newExpires }, true).catch(() => {}),
+      ]);
+      const effectiveItems = batchItems.length > 0
+        ? batchItems
+        : [{ messageId: 0, label: pending.label || 'الملف', update: pending.update }];
+      const folders = Array.isArray(pending.folders) ? pending.folders : [];
+      const stack = Array.isArray(pending.stack) ? pending.stack : [];
+      const view = buildTgBatchPickerView(effectiveItems, folders, stack, user, shortId, 0, nextMode);
+      await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+        chat_id: chatId,
+        ...(msgId ? { message_id: msgId } : {}),
+        text: view.text,
+        reply_markup: view.reply_markup,
+      });
       return true;
     }
 
@@ -1222,33 +1321,118 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
         }
       }
 
-      // Enqueue in parallel chunks of 10 using preloadedUser & skipExistingCheck (1 Firestore write per file)
-      // so 30-100 files finish in ~1-3 seconds well inside Vercel Edge timeout, BEFORE cleaning up batch docs.
-      let queuedCount = 0;
-      const singleMode = itemsToProcess.length === 1;
       const validItems = itemsToProcess.filter((it) => it && it.update);
-      const chunkSize = 10;
-      for (let i = 0; i < validItems.length; i += chunkSize) {
-        const chunk = validItems.slice(i, i + chunkSize);
-        const results = await Promise.all(
-          chunk.map((item) =>
-            ingestTelegramUpdateInFirestore(item.update, env, {
-              folderId,
-              folderName,
-              explicitFolder,
-              botStatusMessageId: singleMode ? (msgId || null) : null,
-              preloadedUser: user,
-              skipExistingCheck: true,
-            }).catch(() => false)
-          )
-        );
-        for (const ok of results) {
-          if (ok) queuedCount += 1;
+      const mergeMode = pending.mergeMode === 'pdf' || pending.mergeMode === 'zip' ? pending.mergeMode : 'none';
+      const imageEntries = [];
+      const nonImageItems = [];
+      if (mergeMode !== 'none') {
+        for (const it of validItems) {
+          const meta = extractImageMetaFromUpdate(it.update);
+          if (meta) imageEntries.push(meta);
+          else nonImageItems.push(it);
+        }
+      }
+
+      let queuedCount = 0;
+      let mergedSummaryLine = '';
+
+      if (mergeMode !== 'none' && imageEntries.length >= 2) {
+        const isPdf = mergeMode === 'pdf';
+        const nowMerge = Date.now();
+        const dObj = new Date(nowMerge);
+        const stamp = `${dObj.getUTCFullYear()}-${String(dObj.getUTCMonth() + 1).padStart(2, '0')}-${String(dObj.getUTCDate()).padStart(2, '0')}_${String(dObj.getUTCHours()).padStart(2, '0')}${String(dObj.getUTCMinutes()).padStart(2, '0')}`;
+        const leafRaw = String(folderName || 'images').split('/').pop() || 'images';
+        const safeLeaf = leafRaw.trim().replace(/[\\/:*?"<>|]/g, '_').slice(0, 40) || 'images';
+        const outFileName = `${safeLeaf}_${stamp}.${isPdf ? 'pdf' : 'zip'}`;
+        const mergeJobId = `tgm_${chatId}_${shortId}`;
+        const totalEst = imageEntries.reduce((acc, x) => acc + Number(x.fileSize || 0), 0);
+        const mergeJob = {
+          id: mergeJobId,
+          uid: user.uid,
+          source: isPdf ? 'telegram_merge_pdf' : 'telegram_merge_zip',
+          destination: 'drive',
+          lane: totalEst > 50 * 1024 * 1024 ? 'heavy' : 'light',
+          status: 'queued',
+          fileName: outFileName,
+          mimeType: isPdf ? 'application/pdf' : 'application/zip',
+          totalBytes: totalEst,
+          bytesTransferred: 0,
+          speedBps: 0,
+          queuePosition: 1,
+          telegramChatId: chatId,
+          telegramMessageId: imageEntries[0].telegramMessageId || null,
+          telegramFileId: null,
+          mergeItems: imageEntries,
+          botStatusMessageId: msgId || null,
+          mediaUrl: null,
+          quality: user.settings?.defaultQuality || '720',
+          driveFolderId: folderId || null,
+          driveFolderName: folderName,
+          explicitFolder,
+          driveResumableUri: null,
+          driveFileId: null,
+          driveWebViewLink: null,
+          errorMessageAr: null,
+          createdAt: nowMerge,
+          updatedAt: nowMerge,
+        };
+        await fsSet(env, `jobs/${mergeJobId}`, mergeJob, false);
+        queuedCount += 1;
+        mergedSummaryLine = isPdf
+          ? `جارٍ دمج ${imageEntries.length} صورة في ملف PDF واحد (${outFileName}) بالدقة والمقاسات الأصلية ورفعه سحابياً الآن...`
+          : `جارٍ تجميع ${imageEntries.length} صورة في ملف ZIP خام (${outFileName}) ورفعه سحابياً الآن...`;
+
+        // Also enqueue any non-image items that were forwarded in the same batch
+        if (nonImageItems.length > 0) {
+          const chunkSize = 10;
+          for (let i = 0; i < nonImageItems.length; i += chunkSize) {
+            const chunk = nonImageItems.slice(i, i + chunkSize);
+            const results = await Promise.all(
+              chunk.map((item) =>
+                ingestTelegramUpdateInFirestore(item.update, env, {
+                  folderId,
+                  folderName,
+                  explicitFolder,
+                  botStatusMessageId: null,
+                  preloadedUser: user,
+                  skipExistingCheck: true,
+                }).catch(() => false)
+              )
+            );
+            for (const ok of results) {
+              if (ok) queuedCount += 1;
+            }
+          }
+        }
+      } else {
+        // Enqueue in parallel chunks of 10 using preloadedUser & skipExistingCheck (1 Firestore write per file)
+        // so 30-100 files finish in ~1-3 seconds well inside Vercel Edge timeout, BEFORE cleaning up batch docs.
+        const singleMode = validItems.length === 1;
+        const chunkSize = 10;
+        for (let i = 0; i < validItems.length; i += chunkSize) {
+          const chunk = validItems.slice(i, i + chunkSize);
+          const results = await Promise.all(
+            chunk.map((item) =>
+              ingestTelegramUpdateInFirestore(item.update, env, {
+                folderId,
+                folderName,
+                explicitFolder,
+                botStatusMessageId: singleMode ? (msgId || null) : null,
+                preloadedUser: user,
+                skipExistingCheck: true,
+              }).catch(() => false)
+            )
+          );
+          for (const ok of results) {
+            if (ok) queuedCount += 1;
+          }
         }
       }
 
       if (queuedCount > 0) {
-        const summaryText = queuedCount === 1
+        const summaryText = mergedSummaryLine
+          ? `تم اختيار المجلد: ${folderName}\n${mergedSummaryLine}`
+          : queuedCount === 1
           ? `تم اختيار المجلد: ${folderName}\nجارٍ النقل السحابي الآن...`
           : `تم اختيار المجلد: ${folderName}\nتمت إضافة ${queuedCount} ملفات إلى طابور النقل السحابي الآن...`;
         // Dispatch cloud worker, update picker UI, and remember last folder in parallel BEFORE cleanup
@@ -1384,7 +1568,7 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
           const effectiveItems = batchItems.length > 0
             ? batchItems
             : [{ messageId: 0, label: pending.label || 'الملف', update: pending.update }];
-          const view = buildTgBatchPickerView(effectiveItems, subFolders, nextStack, user, shortId, 0);
+          const view = buildTgBatchPickerView(effectiveItems, subFolders, nextStack, user, shortId, 0, pending.mergeMode || 'none');
           await tgApi(botToken, 'sendMessage', {
             chat_id: chatId,
             text: `✅ تم تجهيز المسار الجديد بنجاح!\n\n${view.text}`,
@@ -1600,7 +1784,7 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
         const items = await fsList(env, `pending_tg_batches/${joinedBatchId}/items`, 100);
         const folders = Array.isArray(active.folders) ? active.folders : [];
         const stack = Array.isArray(active.stack) ? active.stack : [];
-        const updatedView = buildTgBatchPickerView(items, folders, stack, user, joinedBatchId);
+        const updatedView = buildTgBatchPickerView(items, folders, stack, user, joinedBatchId, 0, active.mergeMode || 'none');
         await tgApi(botToken, 'editMessageText', {
           chat_id: chatId,
           message_id: pickerMsgId,

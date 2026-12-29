@@ -1,5 +1,5 @@
 export type JobDestination = 'drive' | 'telegram';
-export type JobSource = 'telegram_file' | 'media_url' | 'drive_file';
+export type JobSource = 'telegram_file' | 'telegram_merge_pdf' | 'telegram_merge_zip' | 'media_url' | 'drive_file';
 export type JobStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 export type MediaQuality = 'best' | '1080' | '720' | '480' | '360' | 'audio' | 'audio_mp3' | 'audio_low';
 
@@ -56,6 +56,13 @@ export interface TransferJob {
   telegramChatId?: number | null;
   telegramMessageId?: number | null;
   telegramFileId?: string | null;
+  mergeItems?: Array<{
+    telegramFileId?: string | null;
+    telegramMessageId?: number | null;
+    fileName: string;
+    mimeType?: string;
+    fileSize?: number;
+  }>;
   botStatusMessageId?: number | null;
   mediaUrl?: string | null;
   quality?: MediaQuality;
