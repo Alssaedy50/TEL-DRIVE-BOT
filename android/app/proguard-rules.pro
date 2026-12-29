@@ -13,3 +13,11 @@
 -keepclassmembers class * extends androidx.work.ListenableWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
+
+# PDFBox-Android (keep resource loaders/fonts while allowing R8 to aggressively shrink unused code)
+-keep class com.tom_roush.pdfbox.android.** { *; }
+-dontwarn com.tom_roush.pdfbox.**
+-dontwarn com.tom_roush.fontbox.**
+-dontwarn com.tom_roush.harmony.**
+-dontwarn java.awt.**
+-dontwarn javax.imageio.**

@@ -2,5 +2,6 @@
 <paths>
     <external-files-path name="updates" path="Download/updates/" />
     <external-files-path name="ext_downloads" path="Download/" />
+    <external-files-path name="ext_documents" path="Documents/" />
     <cache-path name="cache" path="." />
 </paths>

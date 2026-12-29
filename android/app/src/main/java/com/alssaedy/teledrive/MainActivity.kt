@@ -31,6 +31,7 @@ import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.lifecycle.lifecycleScope
+import com.alssaedy.teledrive.studio.DocumentStudioScreen
 import com.alssaedy.teledrive.ui.*
 import com.alssaedy.teledrive.ui.theme.AccentPillBg
 import com.alssaedy.teledrive.ui.theme.BrandBlue
@@ -50,6 +51,8 @@ import kotlinx.coroutines.tasks.await
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
+    private val sharedStudioImages = mutableStateOf<List<Uri>>(emptyList())
+    private val openStudioRequested = mutableStateOf(false)
     private val browserController: SmartBrowserStateHolder by lazy { SmartBrowserStateHolder(applicationContext) }
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -123,11 +126,19 @@ class MainActivity : ComponentActivity() {
                             },
                             bottomBar = {
                                 NavigationBar(containerColor = CardDark, tonalElevation = 0.dp) {
+                                    val studioJump by openStudioRequested
+                                    LaunchedEffect(studioJump) {
+                                        if (studioJump) {
+                                            activeTab = 5
+                                            openStudioRequested.value = false
+                                        }
+                                    }
                                     val tabs = listOf(
                                         Triple(0, ArabicText.NAV_HOME, Icons.Rounded.Home),
                                         Triple(1, ArabicText.NAV_BROWSER, Icons.Rounded.Public),
                                         Triple(2, ArabicText.NAV_JOBS, Icons.Rounded.Sync),
                                         Triple(3, ArabicText.NAV_DRIVE, Icons.Rounded.Folder),
+                                        Triple(5, ArabicText.NAV_STUDIO, Icons.Rounded.Description),
                                         Triple(4, ArabicText.NAV_SETTINGS, Icons.Rounded.Settings)
                                     )
                                     tabs.forEach { (index, label, icon) ->
@@ -212,6 +223,12 @@ class MainActivity : ComponentActivity() {
                                         onListSubfolders = viewModel::listSubfolders,
                                         onDeleteItem = viewModel::deleteDriveItem,
                                         onLinkDrive = launchDriveAuthorization
+                                    )
+                                    5 -> DocumentStudioScreen(
+                                        sharedImageUris = sharedStudioImages.value,
+                                        onConsumeSharedImages = { sharedStudioImages.value = emptyList() },
+                                        onUploadFileToDrive = { uri -> viewModel.uploadPickedLocalFile(uri) },
+                                        onMessage = viewModel::showMessage
                                     )
                                     4 -> SettingsScreen(
                                         state = state,
@@ -321,6 +338,17 @@ class MainActivity : ComponentActivity() {
                 if (streamUri != null) {
                     viewModel.uploadPickedLocalFile(streamUri)
                 }
+            }
+        } else if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            val uris: List<Uri> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+            }
+            if (uris.isNotEmpty()) {
+                sharedStudioImages.value = uris
+                openStudioRequested.value = true
             }
         }
     }

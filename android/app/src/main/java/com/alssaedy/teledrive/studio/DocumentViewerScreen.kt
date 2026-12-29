@@ -1,0 +1,412 @@
+package com.alssaedy.teledrive.studio
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.alssaedy.teledrive.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+fun DocumentViewerDialog(
+    pdfUri: Uri,
+    title: String,
+    onDismiss: () -> Unit,
+    onEditInStudio: ((Uri) -> Unit)? = null,
+    onUploadToDrive: ((Uri, String) -> Unit)? = null,
+    onMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pageCount by remember(pdfUri) { mutableIntStateOf(0) }
+    var currentPage by remember(pdfUri) { mutableIntStateOf(0) }
+    var readingMode by remember { mutableIntStateOf(0) } // 0=normal, 1=dark, 2=sepia
+    var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var isLoadingPage by remember { mutableStateOf(true) }
+    var showThumbs by remember { mutableStateOf(true) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+    var extractedText by remember { mutableStateOf<String?>(null) }
+    var extracting by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pdfUri) {
+        pageCount = withContext(Dispatchers.IO) {
+            DocumentStudioEngine.getPdfPageCount(context, pdfUri)
+        }
+        currentPage = 0
+    }
+
+    LaunchedEffect(pdfUri, currentPage, readingMode, pageCount) {
+        if (pageCount <= 0) return@LaunchedEffect
+        isLoadingPage = true
+        scale = 1f
+        offsetX = 0f
+        offsetY = 0f
+        val bmp = withContext(Dispatchers.IO) {
+            DocumentStudioEngine.renderPdfPageBitmap(
+                context = context,
+                pdfUri = pdfUri,
+                pageIndex = currentPage,
+                targetWidthPx = 1440,
+                readingMode = readingMode
+            )
+        }
+        pageBitmap = bmp
+        isLoadingPage = false
+    }
+
+    val modeLabel = when (readingMode) {
+        1 -> "ليلي"
+        2 -> "دافئ"
+        else -> "عادي"
+    }
+    val viewerBg = when (readingMode) {
+        1 -> Color(0xFF0A0F1A)
+        2 -> Color(0xFF2B241B)
+        else -> Color(0xFF111827)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(viewerBg)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            // Top Pro HUD Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0F172A))
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "إغلاق", tint = Color.White)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title.ifBlank { "مستند PDF" },
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (pageCount > 0) "صفحة ${currentPage + 1} من $pageCount • وضع $modeLabel" else "جارٍ التحميل...",
+                        color = TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                IconButton(onClick = { readingMode = (readingMode + 1) % 3 }) {
+                    Icon(
+                        when (readingMode) {
+                            1 -> Icons.Rounded.DarkMode
+                            2 -> Icons.Rounded.WbSunny
+                            else -> Icons.Rounded.BrightnessAuto
+                        },
+                        contentDescription = "وضع القراءة",
+                        tint = Color(0xFF60A5FA)
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        if (extracting) return@IconButton
+                        extracting = true
+                        scope.launch {
+                            val txt = runCatching {
+                                DocumentStudioEngine.extractPdfText(context, pdfUri)
+                            }.getOrDefault("")
+                            extracting = false
+                            extractedText = txt.ifBlank { "لا يوجد نص قابل للاستخراج في هذا المستند (قد يكون مصوّراً)." }
+                        }
+                    }
+                ) {
+                    Icon(Icons.Rounded.TextSnippet, contentDescription = "استخراج النص", tint = Color(0xFF34D399))
+                }
+                if (onEditInStudio != null) {
+                    IconButton(onClick = {
+                        onDismiss()
+                        onEditInStudio(pdfUri)
+                    }) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "تحرير في الاستوديو", tint = Color(0xFFFBBF24))
+                    }
+                }
+                IconButton(onClick = {
+                    runCatching {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/pdf"
+                            putExtra(Intent.EXTRA_STREAM, pdfUri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "مشاركة المستند"))
+                    }.onFailure { onMessage("تعذّر مشاركة الملف.") }
+                }) {
+                    Icon(Icons.Rounded.Share, contentDescription = "مشاركة", tint = Color.White)
+                }
+            }
+
+            // Zoomable & Pannable Main Canvas
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val newScale = (scale * zoom).coerceIn(1f, 5f)
+                            scale = newScale
+                            if (newScale > 1f) {
+                                offsetX = (offsetX + pan.x).coerceIn(-1200f * newScale, 1200f * newScale)
+                                offsetY = (offsetY + pan.y).coerceIn(-1600f * newScale, 1600f * newScale)
+                            } else {
+                                offsetX = 0f
+                                offsetY = 0f
+                            }
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (scale > 1.2f) {
+                                    scale = 1f; offsetX = 0f; offsetY = 0f
+                                } else {
+                                    scale = 2.4f
+                                }
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                if (isLoadingPage || pageBitmap == null) {
+                    CircularProgressIndicator(color = BrandBlue)
+                } else {
+                    Image(
+                        bitmap = pageBitmap!!.asImageBitmap(),
+                        contentDescription = "صفحة ${currentPage + 1}",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp)
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offsetX,
+                                translationY = offsetY
+                            )
+                    )
+                }
+
+                // Floating Previous / Next Controls when not zoomed
+                if (pageCount > 1 && scale <= 1.05f) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 12.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color(0xCC0F172A))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { if (currentPage > 0) currentPage-- },
+                            enabled = currentPage > 0
+                        ) {
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = "السابقة", tint = if (currentPage > 0) Color.White else TextMuted)
+                        }
+                        Text(
+                            text = "${currentPage + 1} / $pageCount",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                        IconButton(
+                            onClick = { if (currentPage < pageCount - 1) currentPage++ },
+                            enabled = currentPage < pageCount - 1
+                        ) {
+                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "التالية", tint = if (currentPage < pageCount - 1) Color.White else TextMuted)
+                        }
+                        IconButton(onClick = { showThumbs = !showThumbs }) {
+                            Icon(
+                                if (showThumbs) Icons.Rounded.ViewCarousel else Icons.Rounded.Fullscreen,
+                                contentDescription = "الشريط المصغّر",
+                                tint = BrandBlue
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Bottom Thumbnail Scrubber & Quick Upload Bar
+            if (showThumbs && pageCount > 1) {
+                Surface(color = Color(0xFF0F172A)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Slider(
+                            value = currentPage.toFloat(),
+                            onValueChange = { currentPage = it.toInt().coerceIn(0, pageCount - 1) },
+                            valueRange = 0f..(pageCount - 1).coerceAtLeast(1).toFloat(),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(24.dp),
+                            colors = SliderDefaults.colors(
+                                thumbColor = BrandBlue,
+                                activeTrackColor = BrandBlue
+                            )
+                        )
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            itemsIndexed((0 until pageCount).toList()) { _, pIdx ->
+                                val selected = pIdx == currentPage
+                                ViewerThumbCell(
+                                    pdfUri = pdfUri,
+                                    pageIndex = pIdx,
+                                    selected = selected,
+                                    readingMode = readingMode,
+                                    onClick = { currentPage = pIdx }
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (onUploadToDrive != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0F172A))
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Button(
+                        onClick = { onUploadToDrive(pdfUri, title) },
+                        colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("رفع المستند إلى درايف")
+                    }
+                }
+            }
+        }
+    }
+
+    if (extractedText != null) {
+        AlertDialog(
+            onDismissRequest = { extractedText = null },
+            containerColor = CardDark,
+            title = { Text("النص المستخرج", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(extractedText.orEmpty(), color = Color(0xFFE2E8F0), fontSize = 13.sp, lineHeight = 20.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("PDF Text", extractedText.orEmpty()))
+                    onMessage("تم نسخ النص المستخرج.")
+                }) {
+                    Text("نسخ الكل", color = BrandBlue)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { extractedText = null }) {
+                    Text("إغلاق", color = TextMuted)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ViewerThumbCell(
+    pdfUri: Uri,
+    pageIndex: Int,
+    selected: Boolean,
+    readingMode: Int,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    var thumb by remember(pdfUri, pageIndex, readingMode) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(pdfUri, pageIndex, readingMode) {
+        thumb = withContext(Dispatchers.IO) {
+            DocumentStudioEngine.renderPdfPageBitmap(context, pdfUri, pageIndex, targetWidthPx = 140, readingMode = readingMode)
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(width = 52.dp, height = 68.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF1E293B))
+            .border(if (selected) 2.dp else 1.dp, if (selected) BrandBlue else Color(0xFF334155), RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        if (thumb != null) {
+            Image(
+                bitmap = thumb!!.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Text(
+            text = "${pageIndex + 1}",
+            color = Color.White,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .background(Color(0xAA000000))
+                .fillMaxWidth()
+                .padding(vertical = 1.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+    }
+}

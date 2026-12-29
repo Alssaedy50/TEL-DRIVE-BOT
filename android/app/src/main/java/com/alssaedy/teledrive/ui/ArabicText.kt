@@ -11,6 +11,7 @@ object ArabicText {
     const val NAV_BROWSER = "المتصفح"
     const val NAV_JOBS = "العمليات"
     const val NAV_DRIVE = "درايف"
+    const val NAV_STUDIO = "المستندات"
     const val NAV_SETTINGS = "الإعدادات"
 
     // الوجهات الثلاث (مصطلح واحد فقط)
