@@ -403,14 +403,14 @@ async function ingestTelegramUpdateInFirestore(update, env, overrideFolder = nul
   const urlMatch = !doc && !photo ? text.match(/https?:\/\/[^\s]+/i) : null;
   if (!doc && !photo && !urlMatch) return false;
 
-  const user = await fsFindUserByTelegramChatId(env, chatId);
+  const user = (overrideFolder && overrideFolder.preloadedUser) || await fsFindUserByTelegramChatId(env, chatId);
   if (!user || !user.uid) return false;
 
   const settings = { ...DEFAULT_USER_SETTINGS, ...(user.settings || {}) };
   const now = Date.now();
   const msgKey = Number(msg.message_id || 0);
   const jobId = msgKey > 0 ? `tg_${chatId}_${msgKey}` : `job_${now}_${randomHex(4)}`;
-  if (msgKey > 0) {
+  if (msgKey > 0 && !(overrideFolder && overrideFolder.skipExistingCheck)) {
     const existing = await fsGet(env, `jobs/${jobId}`).catch(() => null);
     if (existing && !existing.deleted && (existing.status === 'queued' || existing.status === 'running' || existing.status === 'completed')) {
       return false;
@@ -802,7 +802,7 @@ function buildEdgeSettingsView(user, origin, chatId, username) {
   return { text, reply_markup };
 }
 
-function buildTgBatchPickerView(items, folders, stack, user, shortId) {
+function buildTgBatchPickerView(items, folders, stack, user, shortId, page = 0) {
   const sorted = [...(Array.isArray(items) ? items : [])].sort(
     (a, b) => Number(a.messageId || a.createdAt || 0) - Number(b.messageId || b.createdAt || 0)
   );
@@ -825,12 +825,31 @@ function buildTgBatchPickerView(items, folders, stack, user, shortId) {
   }
 
   const list = Array.isArray(folders) ? folders : [];
-  for (let i = 0; i < list.length; i++) {
+  const perPage = 10;
+  const totalPages = Math.max(1, Math.ceil(list.length / perPage));
+  const safePage = Math.max(0, Math.min(Number(page || 0), totalPages - 1));
+  const startIdx = safePage * perPage;
+  const endIdx = Math.min(list.length, startIdx + perPage);
+  for (let i = startIdx; i < endIdx; i++) {
     rows.push([
       { text: `✅ ${String(list[i].name || '').slice(0, 20)}`, callback_data: `tgpick:${shortId}:i${i}` },
       { text: '📂 فتح', callback_data: `tgdir:${shortId}:i${i}` },
     ]);
   }
+
+  if (totalPages > 1) {
+    const navRow = [];
+    if (safePage > 0) {
+      navRow.push({ text: '◀️ السابق', callback_data: `tgdir:${shortId}:p${safePage - 1}` });
+    }
+    navRow.push({ text: `صفحة ${safePage + 1}/${totalPages}`, callback_data: `tgdir:${shortId}:p${safePage}` });
+    if (safePage < totalPages - 1) {
+      navRow.push({ text: 'التالي ▶️', callback_data: `tgdir:${shortId}:p${safePage + 1}` });
+    }
+    rows.push(navRow);
+  }
+
+  rows.push([{ text: '➕ إنشاء مجلد جديد (أو تسلسل)', callback_data: `tgmkdir:${shortId}` }]);
 
   const footer = [];
   if (Array.isArray(stack) && stack.length > 0) {
@@ -911,7 +930,7 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
         const accessToken = await getValidDriveAccessToken(user, env);
         const q = encodeURIComponent("'root' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false");
         const r = await fetch(
-          `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&orderBy=modifiedTime%20desc&pageSize=12`,
+          `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&orderBy=modifiedTime%20desc&pageSize=50`,
           { headers: { Authorization: `Bearer ${accessToken}` } }
         );
         const d = await r.json().catch(() => ({}));
@@ -1022,6 +1041,21 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
         return true;
       }
       const stack = Array.isArray(pending.stack) ? [...pending.stack] : [];
+      if (action.startsWith('p')) {
+        const nextPage = Math.max(0, Number(action.slice(1)) || 0);
+        const folders = Array.isArray(pending.folders) ? pending.folders : [];
+        const effectiveItems = batchItems.length > 0
+          ? batchItems
+          : [{ messageId: 0, label: pending.label || 'الملف', update: pending.update }];
+        const view = buildTgBatchPickerView(effectiveItems, folders, stack, user, shortId, nextPage);
+        await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+          chat_id: chatId,
+          ...(msgId ? { message_id: msgId } : {}),
+          text: view.text,
+          reply_markup: view.reply_markup,
+        });
+        return true;
+      }
       if (action === 'up') {
         if (stack.length > 0) stack.pop();
       } else if (action.startsWith('i')) {
@@ -1038,7 +1072,7 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
         const safeParent = String(parentId).replace(/'/g, '');
         const q = encodeURIComponent(`'${safeParent}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
         const r = await fetch(
-          `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&orderBy=modifiedTime%20desc&pageSize=12`,
+          `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&orderBy=modifiedTime%20desc&pageSize=50`,
           { headers: { Authorization: `Bearer ${accessToken}` } }
         );
         const d = await r.json().catch(() => ({}));
@@ -1075,6 +1109,45 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
       return true;
     }
 
+    if (data.startsWith('tgmkdir_cancel:')) {
+      await fsDelete(env, `tg_await_mkdir/${chatId}`).catch(() => {});
+      await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+        chat_id: chatId,
+        ...(msgId ? { message_id: msgId } : {}),
+        text: 'تم إلغاء إنشاء المجلد. يمكنك متابعة الاختيار من القائمة أعلاه.',
+      });
+      return true;
+    }
+
+    if (data.startsWith('tgmkdir:')) {
+      const shortId = data.split(':')[1] || '';
+      const pending = shortId ? await fsGet(env, `pending_tg_uploads/${shortId}`) : null;
+      if (!pending) {
+        await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: 'انتهت صلاحية هذا الطلب، أعد إرسال الملف أو الرابط.' });
+        return true;
+      }
+      const stack = Array.isArray(pending.stack) ? pending.stack : [];
+      const current = stack.length > 0 ? stack[stack.length - 1] : null;
+      const pathLabel = stack.length > 0 ? stack.map((x) => x.name).join(' / ') : 'درايف (الرئيسية)';
+      await fsSet(env, `tg_await_mkdir/${chatId}`, {
+        uid: user.uid,
+        chatId,
+        batchId: shortId,
+        parentId: current ? current.id : 'root',
+        stack,
+        pickerMessageId: msgId || Number(pending.pickerMessageId || 0),
+        expiresAt: Date.now() + 10 * 60 * 1000,
+      }, false);
+      await tgApi(botToken, 'sendMessage', {
+        chat_id: chatId,
+        text: `📁 أرسل اسم المجلد الجديد لإنشائه داخل (${pathLabel}):\n\nيمكنك إنشاء تسلسل مجلدات دفعة واحدة باستخدام / مثل:\nAnatomy / Heart / Valves`,
+        reply_markup: {
+          inline_keyboard: [[{ text: '✖ إلغاء', callback_data: `tgmkdir_cancel:${shortId}` }]],
+        },
+      });
+      return true;
+    }
+
     if (data.startsWith('tgpick:')) {
       const parts = data.split(':');
       const shortId = parts[1] || '';
@@ -1102,20 +1175,26 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
 
       const cleanupBatch = async () => {
         await fsDelete(env, `pending_tg_uploads/${shortId}`).catch(() => {});
-        await Promise.all(
-          batchItems.map((it) => it._id ? fsDelete(env, `pending_tg_batches/${shortId}/items/${it._id}`).catch(() => {}) : Promise.resolve())
-        );
+        const delChunkSize = 15;
+        for (let i = 0; i < batchItems.length; i += delChunkSize) {
+          const chunk = batchItems.slice(i, i + delChunkSize);
+          await Promise.all(
+            chunk.map((it) => it._id ? fsDelete(env, `pending_tg_batches/${shortId}/items/${it._id}`).catch(() => {}) : Promise.resolve())
+          );
+        }
       };
 
       if (choice === 'cancel') {
-        await cleanupBatch();
-        await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
-          chat_id: chatId,
-          ...(msgId ? { message_id: msgId } : {}),
-          text: itemsToProcess.length > 1
-            ? `تم إلغاء حفظ الدفعة (${itemsToProcess.length} ملفات).`
-            : 'تم إلغاء حفظ الملف.',
-        });
+        await Promise.all([
+          cleanupBatch(),
+          tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+            chat_id: chatId,
+            ...(msgId ? { message_id: msgId } : {}),
+            text: itemsToProcess.length > 1
+              ? `تم إلغاء حفظ الدفعة (${itemsToProcess.length} ملفات).`
+              : 'تم إلغاء حفظ الملف.',
+          }),
+        ]);
         return true;
       }
 
@@ -1143,40 +1222,55 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
         }
       }
 
-      await cleanupBatch();
+      // Enqueue in parallel chunks of 10 using preloadedUser & skipExistingCheck (1 Firestore write per file)
+      // so 30-100 files finish in ~1-3 seconds well inside Vercel Edge timeout, BEFORE cleaning up batch docs.
       let queuedCount = 0;
       const singleMode = itemsToProcess.length === 1;
-      for (const item of itemsToProcess) {
-        if (!item.update) continue;
-        const ok = await ingestTelegramUpdateInFirestore(item.update, env, {
-          folderId,
-          folderName,
-          explicitFolder,
-          botStatusMessageId: singleMode ? (msgId || null) : null,
-        }).catch(() => false);
-        if (ok) queuedCount += 1;
+      const validItems = itemsToProcess.filter((it) => it && it.update);
+      const chunkSize = 10;
+      for (let i = 0; i < validItems.length; i += chunkSize) {
+        const chunk = validItems.slice(i, i + chunkSize);
+        const results = await Promise.all(
+          chunk.map((item) =>
+            ingestTelegramUpdateInFirestore(item.update, env, {
+              folderId,
+              folderName,
+              explicitFolder,
+              botStatusMessageId: singleMode ? (msgId || null) : null,
+              preloadedUser: user,
+              skipExistingCheck: true,
+            }).catch(() => false)
+          )
+        );
+        for (const ok of results) {
+          if (ok) queuedCount += 1;
+        }
       }
 
       if (queuedCount > 0) {
-        await fsSet(env, `tg_last_folder/${chatId}`, {
-          uid: user.uid,
-          folderId: folderId || null,
-          folderName,
-          explicitFolder,
-          savedAt: Date.now(),
-        }, false).catch(() => {});
         const summaryText = queuedCount === 1
           ? `تم اختيار المجلد: ${folderName}\nجارٍ النقل السحابي الآن...`
           : `تم اختيار المجلد: ${folderName}\nتمت إضافة ${queuedCount} ملفات إلى طابور النقل السحابي الآن...`;
-        await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
-          chat_id: chatId,
-          ...(msgId ? { message_id: msgId } : {}),
-          text: summaryText,
-          reply_markup: {
-            inline_keyboard: [[{ text: '📌 تثبيت هذا المجلد لـ 15 دقيقة', callback_data: 'tgpin:15' }]],
-          },
-        });
-        await dispatchCloudWorker(env, { max_minutes: '40' }).catch(() => {});
+        // Dispatch cloud worker, update picker UI, and remember last folder in parallel BEFORE cleanup
+        await Promise.all([
+          fsSet(env, `tg_last_folder/${chatId}`, {
+            uid: user.uid,
+            folderId: folderId || null,
+            folderName,
+            explicitFolder,
+            savedAt: Date.now(),
+          }, false).catch(() => {}),
+          tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+            chat_id: chatId,
+            ...(msgId ? { message_id: msgId } : {}),
+            text: summaryText,
+            reply_markup: {
+              inline_keyboard: [[{ text: '📌 تثبيت هذا المجلد لـ 15 دقيقة', callback_data: 'tgpin:15' }]],
+            },
+          }).catch(() => {}),
+          dispatchCloudWorker(env, { max_minutes: '40' }).catch(() => {}),
+        ]);
+        await cleanupBatch();
       } else {
         await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
           chat_id: chatId,
@@ -1204,7 +1298,113 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
     const doc = msg.document || msg.video || msg.audio || msg.voice;
     const photo = Array.isArray(msg.photo) && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1] : null;
     const urlMatch = !doc && !photo ? text.match(/https?:\/\/[^\s]+/i) : null;
-    if (!doc && !photo && !urlMatch) return false;
+    if (!doc && !photo && !urlMatch) {
+      if (!text) return false;
+      const awaitMkdir = await fsGet(env, `tg_await_mkdir/${chatId}`).catch(() => null);
+      if (!awaitMkdir || Number(awaitMkdir.expiresAt || 0) <= Date.now()) {
+        if (awaitMkdir) await fsDelete(env, `tg_await_mkdir/${chatId}`).catch(() => {});
+        return false;
+      }
+      const user = await fsFindUserByTelegramChatId(env, chatId);
+      if (!user || !user.driveLinked) {
+        await fsDelete(env, `tg_await_mkdir/${chatId}`).catch(() => {});
+        await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: 'اربط حساب جوجل درايف أولاً.' });
+        return true;
+      }
+      const segments = text.split('/').map((s) => s.trim()).filter(Boolean).slice(0, 5);
+      if (segments.length === 0) {
+        await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: 'أرسل اسماً صالحاً للمجلد.' });
+        return true;
+      }
+      await fsDelete(env, `tg_await_mkdir/${chatId}`).catch(() => {});
+      try {
+        const accessToken = await getValidDriveAccessToken(user, env);
+        let currentParentId = String(awaitMkdir.parentId || 'root');
+        const nextStack = Array.isArray(awaitMkdir.stack) ? [...awaitMkdir.stack] : [];
+        for (const segName of segments) {
+          const safeParent = currentParentId.replace(/'/g, '');
+          const safeName = segName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+          const checkQ = encodeURIComponent(`'${safeParent}' in parents and name='${safeName}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+          const checkRes = await fetch(
+            `https://www.googleapis.com/drive/v3/files?q=${checkQ}&fields=files(id,name)&pageSize=1`,
+            { headers: { Authorization: `Bearer ${accessToken}` } }
+          );
+          const checkData = await checkRes.json().catch(() => ({}));
+          let folderObj = Array.isArray(checkData.files) && checkData.files[0] ? checkData.files[0] : null;
+          if (!folderObj) {
+            const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                name: segName,
+                mimeType: 'application/vnd.google-apps.folder',
+                parents: [currentParentId],
+              }),
+            });
+            folderObj = await createRes.json().catch(() => null);
+          }
+          if (!folderObj || !folderObj.id) {
+            throw new Error('FOLDER_CREATE_FAILED');
+          }
+          currentParentId = String(folderObj.id);
+          nextStack.push({ id: currentParentId, name: String(folderObj.name || segName) });
+        }
+
+        const shortId = String(awaitMkdir.batchId || '');
+        const pending = shortId ? await fsGet(env, `pending_tg_uploads/${shortId}`).catch(() => null) : null;
+        const batchItems = shortId ? await fsList(env, `pending_tg_batches/${shortId}/items`, 100).catch(() => []) : [];
+        const newExpires = Date.now() + 2 * 60 * 60 * 1000;
+        const safeLeaf = currentParentId.replace(/'/g, '');
+        const subQ = encodeURIComponent(`'${safeLeaf}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+        const subRes = await fetch(
+          `https://www.googleapis.com/drive/v3/files?q=${subQ}&fields=files(id,name)&orderBy=modifiedTime%20desc&pageSize=50`,
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        );
+        const subData = await subRes.json().catch(() => ({}));
+        const subFolders = (Array.isArray(subData.files) ? subData.files : []).map((f) => ({ id: String(f.id), name: String(f.name || '') }));
+
+        if (pending) {
+          await Promise.all([
+            fsSet(env, `pending_tg_uploads/${shortId}`, {
+              ...pending,
+              folders: subFolders,
+              stack: nextStack,
+              expiresAt: newExpires,
+            }, false),
+            fsSet(env, `pending_tg_active/${chatId}`, {
+              folders: subFolders,
+              stack: nextStack,
+              updatedAt: Date.now(),
+              expiresAt: newExpires,
+            }, true).catch(() => {}),
+          ]);
+          const effectiveItems = batchItems.length > 0
+            ? batchItems
+            : [{ messageId: 0, label: pending.label || 'الملف', update: pending.update }];
+          const view = buildTgBatchPickerView(effectiveItems, subFolders, nextStack, user, shortId, 0);
+          await tgApi(botToken, 'sendMessage', {
+            chat_id: chatId,
+            text: `✅ تم تجهيز المسار الجديد بنجاح!\n\n${view.text}`,
+            reply_markup: view.reply_markup,
+          });
+        } else {
+          const fullPath = nextStack.map((x) => x.name).join(' / ');
+          await tgApi(botToken, 'sendMessage', {
+            chat_id: chatId,
+            text: `✅ تم إنشاء المجلد بنجاح: ${fullPath}`,
+          });
+        }
+      } catch {
+        await tgApi(botToken, 'sendMessage', {
+          chat_id: chatId,
+          text: 'تعذّر إنشاء المجلد في درايف. تأكد من ربط الحساب ثم أعد المحاولة.',
+        });
+      }
+      return true;
+    }
     const user = await fsFindUserByTelegramChatId(env, chatId);
     if (!user || !user.uid) {
       await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: 'حسابك غير مربوط بعد. أرسل /start لربط حسابك أولاً.' });
@@ -1222,6 +1422,7 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
         folderName: sticky.folderName,
         explicitFolder: sticky.explicitFolder !== false,
         botStatusMessageId: null,
+        preloadedUser: user,
       }).catch(() => false);
       if (ok) {
         const nowSticky = Date.now();
@@ -1328,7 +1529,7 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
             const accessToken = await getValidDriveAccessToken(user, env);
             const q = encodeURIComponent("'root' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false");
             const r = await fetch(
-              `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&orderBy=modifiedTime%20desc&pageSize=12`,
+              `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&orderBy=modifiedTime%20desc&pageSize=50`,
               { headers: { Authorization: `Bearer ${accessToken}` } }
             );
             const d = await r.json().catch(() => ({}));
@@ -1533,7 +1734,7 @@ export default {
         authUrl.searchParams.set('response_type', 'code');
         authUrl.searchParams.set(
           'scope',
-          'openid email profile https://www.googleapis.com/auth/drive.file'
+          'openid email profile https://www.googleapis.com/auth/drive'
         );
         authUrl.searchParams.set('access_type', 'offline');
         authUrl.searchParams.set('prompt', 'consent select_account');
