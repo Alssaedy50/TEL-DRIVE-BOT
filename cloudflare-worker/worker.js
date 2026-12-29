@@ -966,6 +966,47 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
       return true;
     }
 
+    if (data === 'tgpin:15' || data === 'tgpin:off') {
+      const stickyPath = `tg_sticky_folder/${chatId}`;
+      if (data === 'tgpin:off') {
+        await fsDelete(env, stickyPath).catch(() => {});
+        await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+          chat_id: chatId,
+          ...(msgId ? { message_id: msgId } : {}),
+          text: '🔓 تم إلغاء تثبيت المجلد. سيعود البوت لسؤالك عن مكان الحفظ مع الدفعة القادمة.',
+        });
+        return true;
+      }
+      const last = await fsGet(env, `tg_last_folder/${chatId}`).catch(() => null);
+      if (!last || !last.folderName) {
+        await tgApi(botToken, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'اختر مجلداً أولاً لتثبيته.' });
+        return true;
+      }
+      const nowPin = Date.now();
+      const expiresAt = nowPin + 15 * 60 * 1000;
+      await fsSet(env, stickyPath, {
+        uid: user.uid,
+        chatId,
+        folderId: last.folderId || null,
+        folderName: last.folderName,
+        explicitFolder: last.explicitFolder !== false,
+        pinnedAt: nowPin,
+        expiresAt,
+        lastDispatchedAt: nowPin,
+        statusMessageId: msgId || 0,
+        statusCount: 0,
+      }, false);
+      await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
+        chat_id: chatId,
+        ...(msgId ? { message_id: msgId } : {}),
+        text: `📌 تم تثبيت المجلد: ${last.folderName} لمدة 15 دقيقة.\nأي ملفات أو روابط تحوّلها الآن ستُنقل تلقائياً إلى هذا المجلد بدون سؤال.`,
+        reply_markup: {
+          inline_keyboard: [[{ text: '🔓 إلغاء التثبيت الآن', callback_data: 'tgpin:off' }]],
+        },
+      });
+      return true;
+    }
+
     if (data.startsWith('tgdir:')) {
       const parts = data.split(':');
       const shortId = parts[1] || '';
@@ -1117,6 +1158,13 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
       }
 
       if (queuedCount > 0) {
+        await fsSet(env, `tg_last_folder/${chatId}`, {
+          uid: user.uid,
+          folderId: folderId || null,
+          folderName,
+          explicitFolder,
+          savedAt: Date.now(),
+        }, false).catch(() => {});
         const summaryText = queuedCount === 1
           ? `تم اختيار المجلد: ${folderName}\nجارٍ النقل السحابي الآن...`
           : `تم اختيار المجلد: ${folderName}\nتمت إضافة ${queuedCount} ملفات إلى طابور النقل السحابي الآن...`;
@@ -1124,6 +1172,9 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
           chat_id: chatId,
           ...(msgId ? { message_id: msgId } : {}),
           text: summaryText,
+          reply_markup: {
+            inline_keyboard: [[{ text: '📌 تثبيت هذا المجلد لـ 15 دقيقة', callback_data: 'tgpin:15' }]],
+          },
         });
         await dispatchCloudWorker(env, { max_minutes: '40' }).catch(() => {});
       } else {
@@ -1163,6 +1214,63 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
       await tgApi(botToken, 'sendMessage', { chat_id: chatId, text: 'اربط حساب جوجل درايف أولاً من التطبيق أو عبر /settings.' });
       return true;
     }
+    const stickyPath = `tg_sticky_folder/${chatId}`;
+    const sticky = await fsGet(env, stickyPath).catch(() => null);
+    if (sticky && Number(sticky.expiresAt || 0) > Date.now() && sticky.folderName) {
+      const ok = await ingestTelegramUpdateInFirestore(update, env, {
+        folderId: sticky.folderId || null,
+        folderName: sticky.folderName,
+        explicitFolder: sticky.explicitFolder !== false,
+        botStatusMessageId: null,
+      }).catch(() => false);
+      if (ok) {
+        const nowSticky = Date.now();
+        const remainingMin = Math.max(1, Math.ceil((Number(sticky.expiresAt) - nowSticky) / 60000));
+        const nextCount = Number(sticky.statusCount || 0) + 1;
+        const statusMsgId = Number(sticky.statusMessageId || 0);
+        const statusText = `📌 النقل التلقائي مفعّل إلى: ${sticky.folderName} (المتبقي ~${remainingMin} د)\nتمت إضافة ${nextCount} ملف/ملفات تلقائياً إلى طابور النقل السحابي.`;
+        const replyMarkup = {
+          inline_keyboard: [[{ text: '🔓 إلغاء التثبيت الآن', callback_data: 'tgpin:off' }]],
+        };
+        let finalMsgId = statusMsgId;
+        if (statusMsgId > 0) {
+          const edited = await tgApi(botToken, 'editMessageText', {
+            chat_id: chatId,
+            message_id: statusMsgId,
+            text: statusText,
+            reply_markup: replyMarkup,
+          }).catch(() => null);
+          if (!edited || edited.ok === false) {
+            const sent = await tgApi(botToken, 'sendMessage', {
+              chat_id: chatId,
+              text: statusText,
+              reply_markup: replyMarkup,
+            }).catch(() => null);
+            finalMsgId = Number(sent?.result?.message_id || statusMsgId);
+          }
+        } else {
+          const sent = await tgApi(botToken, 'sendMessage', {
+            chat_id: chatId,
+            text: statusText,
+            reply_markup: replyMarkup,
+          }).catch(() => null);
+          finalMsgId = Number(sent?.result?.message_id || 0);
+        }
+        const shouldDispatch = nowSticky - Number(sticky.lastDispatchedAt || 0) > 12000;
+        await fsSet(env, stickyPath, {
+          statusCount: nextCount,
+          statusMessageId: finalMsgId,
+          ...(shouldDispatch ? { lastDispatchedAt: nowSticky } : {}),
+        }, true).catch(() => {});
+        if (shouldDispatch) {
+          await dispatchCloudWorker(env, { max_minutes: '40' }).catch(() => {});
+        }
+        return true;
+      }
+    } else if (sticky && Number(sticky.expiresAt || 0) <= Date.now()) {
+      await fsDelete(env, stickyPath).catch(() => {});
+    }
+
     const askFolder = user.settings?.askFolderOnTelegram !== false;
     if (!askFolder) return false;
 
