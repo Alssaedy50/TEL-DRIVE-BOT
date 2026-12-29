@@ -287,6 +287,25 @@ async function fsSet(env, docPath, obj, merge = true) {
   return obj;
 }
 
+async function fsCreateIfAbsent(env, docPath, obj) {
+  const token = await getServiceAccountToken(env);
+  const fields = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) fields[k] = toFsVal(v);
+  }
+  const res = await fetch(`${fsBaseUrl(env)}/${docPath}?currentDocument.exists=false`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fields }),
+  });
+  if (res.ok) return true;
+  if (res.status === 409 || res.status === 400) return false;
+  throw new Error('تعذّر إنشاء سجل الدفعة.');
+}
+
 async function fsDelete(env, docPath) {
   const token = await getServiceAccountToken(env);
   await fetch(`${fsBaseUrl(env)}/${docPath}`, {
@@ -783,6 +802,70 @@ function buildEdgeSettingsView(user, origin, chatId, username) {
   return { text, reply_markup };
 }
 
+function buildTgBatchPickerView(items, folders, stack, user, shortId) {
+  const sorted = [...(Array.isArray(items) ? items : [])].sort(
+    (a, b) => Number(a.messageId || a.createdAt || 0) - Number(b.messageId || b.createdAt || 0)
+  );
+  const count = sorted.length;
+  const current = Array.isArray(stack) && stack.length > 0 ? stack[stack.length - 1] : null;
+  const pathLabel = Array.isArray(stack) && stack.length > 0 ? stack.map((x) => x.name).join(' / ') : 'درايف';
+  const defName = user.settings?.defaultFolderName || 'ملفات تليجرام';
+
+  const rows = [];
+  if (current) {
+    const saveHereText = count > 1
+      ? `✅ حفظ الكل هنا (${current.name.slice(0, 22)})`
+      : `✅ حفظ هنا (${current.name.slice(0, 26)})`;
+    rows.push([{ text: saveHereText, callback_data: `tgpick:${shortId}:cur` }]);
+  } else {
+    const defText = count > 1
+      ? `⭐ الافتراضي للكل (${defName.slice(0, 22)})`
+      : `⭐ الافتراضي (${defName.slice(0, 26)})`;
+    rows.push([{ text: defText, callback_data: `tgpick:${shortId}:default` }]);
+  }
+
+  const list = Array.isArray(folders) ? folders : [];
+  for (let i = 0; i < list.length; i++) {
+    rows.push([
+      { text: `✅ ${String(list[i].name || '').slice(0, 20)}`, callback_data: `tgpick:${shortId}:i${i}` },
+      { text: '📂 فتح', callback_data: `tgdir:${shortId}:i${i}` },
+    ]);
+  }
+
+  const footer = [];
+  if (Array.isArray(stack) && stack.length > 0) {
+    footer.push({ text: '⬅️ رجوع', callback_data: `tgdir:${shortId}:up` });
+  }
+  footer.push({ text: count > 1 ? '✖ إلغاء الكل' : '✖ إلغاء', callback_data: `tgpick:${shortId}:cancel` });
+  rows.push(footer);
+
+  const lines = [];
+  if (Array.isArray(stack) && stack.length > 0) {
+    lines.push(`المسار: ${pathLabel}`);
+  }
+  if (count <= 1) {
+    const singleLabel = String(sorted[0]?.label || 'الملف').slice(0, 48);
+    lines.push(`اختر المجلد لحفظ (${singleLabel}):`);
+  } else {
+    lines.push(`تم استلام ${count} ملفات — اختر مجلداً واحداً لحفظها جميعاً:`);
+    const preview = sorted.slice(0, 4);
+    for (const it of preview) {
+      lines.push(`• ${String(it.label || 'ملف').slice(0, 42)}`);
+    }
+    if (count > 4) {
+      lines.push(`… و ${count - 4} ملفات أخرى`);
+    }
+  }
+  if (Array.isArray(stack) && stack.length > 0) {
+    lines.push('اختر مجلداً للحفظ أو اضغط 📂 لتصفح المجلدات الفرعية:');
+  }
+
+  return {
+    text: lines.join('\n'),
+    reply_markup: { inline_keyboard: rows },
+  };
+}
+
 async function handleTelegramInteractiveOnEdge(update, env, origin) {
   const botToken = await getBotToken(env);
   if (!botToken) return false;
@@ -888,7 +971,8 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
       const shortId = parts[1] || '';
       const action = parts[2] || '';
       const pending = shortId ? await fsGet(env, `pending_tg_uploads/${shortId}`) : null;
-      if (!pending || !pending.update) {
+      const batchItems = shortId ? await fsList(env, `pending_tg_batches/${shortId}/items`, 100) : [];
+      if (!pending || (!pending.update && batchItems.length === 0)) {
         await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
           chat_id: chatId,
           ...(msgId ? { message_id: msgId } : {}),
@@ -918,36 +1002,31 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
         );
         const d = await r.json().catch(() => ({}));
         const folders = (Array.isArray(d.files) ? d.files : []).map((f) => ({ id: String(f.id), name: String(f.name || '') }));
+        const newExpires = Date.now() + 2 * 60 * 60 * 1000;
         await fsSet(env, `pending_tg_uploads/${shortId}`, {
           ...pending,
           folders,
           stack,
-          expiresAt: Date.now() + 2 * 60 * 60 * 1000,
+          expiresAt: newExpires,
         }, false);
-        const rows = [];
-        if (current) {
-          rows.push([{ text: `✅ حفظ هنا (${current.name.slice(0, 26)})`, callback_data: `tgpick:${shortId}:cur` }]);
-        } else {
-          const defName = user.settings?.defaultFolderName || 'ملفات تليجرام';
-          rows.push([{ text: `⭐ الافتراضي (${defName.slice(0, 26)})`, callback_data: `tgpick:${shortId}:default` }]);
+        const activeNow = await fsGet(env, `pending_tg_active/${chatId}`).catch(() => null);
+        if (activeNow && activeNow.batchId === shortId) {
+          await fsSet(env, `pending_tg_active/${chatId}`, {
+            folders,
+            stack,
+            updatedAt: Date.now(),
+            expiresAt: newExpires,
+          }, true).catch(() => {});
         }
-        for (let i = 0; i < folders.length; i++) {
-          rows.push([
-            { text: `✅ ${folders[i].name.slice(0, 20)}`, callback_data: `tgpick:${shortId}:i${i}` },
-            { text: '📂 فتح', callback_data: `tgdir:${shortId}:i${i}` },
-          ]);
-        }
-        const footer = [];
-        if (stack.length > 0) footer.push({ text: '⬅️ رجوع', callback_data: `tgdir:${shortId}:up` });
-        footer.push({ text: '✖ إلغاء', callback_data: `tgpick:${shortId}:cancel` });
-        rows.push(footer);
-        const pathLabel = stack.length > 0 ? stack.map((x) => x.name).join(' / ') : 'درايف';
+        const effectiveItems = batchItems.length > 0
+          ? batchItems
+          : [{ messageId: 0, label: pending.label || 'الملف', update: pending.update }];
+        const view = buildTgBatchPickerView(effectiveItems, folders, stack, user, shortId);
         await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
           chat_id: chatId,
           ...(msgId ? { message_id: msgId } : {}),
-          text: `المسار: ${pathLabel}
-اختر مجلداً للحفظ أو اضغط 📂 لتصفح المجلدات الفرعية:`,
-          reply_markup: { inline_keyboard: rows },
+          text: view.text,
+          reply_markup: view.reply_markup,
         });
       } catch {
         await tgApi(botToken, 'answerCallbackQuery', { callback_query_id: cq.id, text: 'تعذّر قراءة المجلدات الفرعية.' });
@@ -960,7 +1039,8 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
       const shortId = parts[1] || '';
       const choice = parts[2] || '';
       const pending = shortId ? await fsGet(env, `pending_tg_uploads/${shortId}`) : null;
-      if (!pending || !pending.update) {
+      const batchItems = shortId ? await fsList(env, `pending_tg_batches/${shortId}/items`, 100) : [];
+      if (!pending || (!pending.update && batchItems.length === 0)) {
         await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
           chat_id: chatId,
           ...(msgId ? { message_id: msgId } : {}),
@@ -968,15 +1048,36 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
         });
         return true;
       }
-      if (choice === 'cancel') {
+
+      // Close active chat batch pointer immediately so subsequent forwards start a clean new batch
+      const activeNow = await fsGet(env, `pending_tg_active/${chatId}`).catch(() => null);
+      if (activeNow && activeNow.batchId === shortId) {
+        await fsDelete(env, `pending_tg_active/${chatId}`).catch(() => {});
+      }
+
+      const itemsToProcess = batchItems.length > 0
+        ? [...batchItems].sort((a, b) => Number(a.messageId || a.createdAt || 0) - Number(b.messageId || b.createdAt || 0))
+        : [{ _id: '', messageId: 0, label: pending.label || 'الملف', update: pending.update }];
+
+      const cleanupBatch = async () => {
         await fsDelete(env, `pending_tg_uploads/${shortId}`).catch(() => {});
+        await Promise.all(
+          batchItems.map((it) => it._id ? fsDelete(env, `pending_tg_batches/${shortId}/items/${it._id}`).catch(() => {}) : Promise.resolve())
+        );
+      };
+
+      if (choice === 'cancel') {
+        await cleanupBatch();
         await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
           chat_id: chatId,
           ...(msgId ? { message_id: msgId } : {}),
-          text: 'تم إلغاء حفظ الملف.',
+          text: itemsToProcess.length > 1
+            ? `تم إلغاء حفظ الدفعة (${itemsToProcess.length} ملفات).`
+            : 'تم إلغاء حفظ الملف.',
         });
         return true;
       }
+
       let folderId = user.settings?.defaultFolderId || null;
       let folderName = user.settings?.defaultFolderName || 'ملفات تليجرام';
       let explicitFolder = false;
@@ -1000,18 +1101,29 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
           explicitFolder = true;
         }
       }
-      await fsDelete(env, `pending_tg_uploads/${shortId}`).catch(() => {});
-      const queued = await ingestTelegramUpdateInFirestore(pending.update, env, {
-        folderId,
-        folderName,
-        explicitFolder,
-        botStatusMessageId: msgId || null,
-      });
-      if (queued) {
+
+      await cleanupBatch();
+      let queuedCount = 0;
+      const singleMode = itemsToProcess.length === 1;
+      for (const item of itemsToProcess) {
+        if (!item.update) continue;
+        const ok = await ingestTelegramUpdateInFirestore(item.update, env, {
+          folderId,
+          folderName,
+          explicitFolder,
+          botStatusMessageId: singleMode ? (msgId || null) : null,
+        }).catch(() => false);
+        if (ok) queuedCount += 1;
+      }
+
+      if (queuedCount > 0) {
+        const summaryText = queuedCount === 1
+          ? `تم اختيار المجلد: ${folderName}\nجارٍ النقل السحابي الآن...`
+          : `تم اختيار المجلد: ${folderName}\nتمت إضافة ${queuedCount} ملفات إلى طابور النقل السحابي الآن...`;
         await tgApi(botToken, msgId ? 'editMessageText' : 'sendMessage', {
           chat_id: chatId,
           ...(msgId ? { message_id: msgId } : {}),
-          text: `تم اختيار المجلد: ${folderName}\nجارٍ النقل السحابي الآن...`,
+          text: summaryText,
         });
         await dispatchCloudWorker(env, { max_minutes: '40' }).catch(() => {});
       } else {
@@ -1053,41 +1165,140 @@ async function handleTelegramInteractiveOnEdge(update, env, origin) {
     }
     const askFolder = user.settings?.askFolderOnTelegram !== false;
     if (!askFolder) return false;
+
+    const label = (doc && doc.file_name)
+      || (msg.video ? 'فيديو' : msg.audio ? 'ملف صوتي' : msg.voice ? 'رسالة صوتية' : photo ? 'صورة' : urlMatch ? 'رابط' : 'ملف');
+    const itemDocId = `${String(msg.message_id || Date.now()).padStart(12, '0')}_${randomHex(2)}`;
+    const activePath = `pending_tg_active/${chatId}`;
+    const now = Date.now();
+    const expiresAt = now + 2 * 60 * 60 * 1000;
+
     try {
-      const accessToken = await getValidDriveAccessToken(user, env);
-      const q = encodeURIComponent("'root' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false");
-      const r = await fetch(
-        `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&orderBy=modifiedTime%20desc&pageSize=12`,
-        { headers: { Authorization: `Bearer ${accessToken}` } }
-      );
-      const d = await r.json().catch(() => ({}));
-      const folders = (Array.isArray(d.files) ? d.files : []).map((f) => ({ id: String(f.id), name: String(f.name || '') }));
-      const shortId = randomHex(4);
-      await fsSet(env, `pending_tg_uploads/${shortId}`, {
+      let batchId = randomHex(4);
+      let isCreator = await fsCreateIfAbsent(env, activePath, {
+        batchId,
         uid: user.uid,
         chatId,
-        update,
-        folders,
+        pickerMessageId: 0,
+        folders: [],
         stack: [],
-        createdAt: Date.now(),
-        expiresAt: Date.now() + 2 * 60 * 60 * 1000,
-      }, false);
-      const defName = user.settings?.defaultFolderName || 'ملفات تليجرام';
-      const rows = [[{ text: `⭐ الافتراضي (${defName.slice(0, 26)})`, callback_data: `tgpick:${shortId}:default` }]];
-      for (let i = 0; i < folders.length; i++) {
-        rows.push([
-          { text: `✅ ${folders[i].name.slice(0, 20)}`, callback_data: `tgpick:${shortId}:i${i}` },
-          { text: '📂 فتح', callback_data: `tgdir:${shortId}:i${i}` },
-        ]);
-      }
-      rows.push([{ text: '✖ إلغاء', callback_data: `tgpick:${shortId}:cancel` }]);
-      const label = (doc && doc.file_name) || (urlMatch ? 'الرابط' : 'الملف');
-      await tgApi(botToken, 'sendMessage', {
-        chat_id: chatId,
-        reply_to_message_id: msg.message_id,
-        text: `اختر المجلد لحفظ (${String(label).slice(0, 48)}):`,
-        reply_markup: { inline_keyboard: rows },
+        createdAt: now,
+        updatedAt: now,
+        expiresAt,
       });
+
+      if (!isCreator) {
+        const existing = await fsGet(env, activePath);
+        if (!existing || !existing.batchId || Number(existing.expiresAt || 0) < now) {
+          await fsDelete(env, activePath).catch(() => {});
+          batchId = randomHex(4);
+          isCreator = await fsCreateIfAbsent(env, activePath, {
+            batchId,
+            uid: user.uid,
+            chatId,
+            pickerMessageId: 0,
+            folders: [],
+            stack: [],
+            createdAt: now,
+            updatedAt: now,
+            expiresAt,
+          });
+        }
+      }
+
+      if (isCreator) {
+        await fsSet(env, `pending_tg_batches/${batchId}/items/${itemDocId}`, {
+          messageId: Number(msg.message_id || 0),
+          label: String(label).slice(0, 64),
+          update,
+          createdAt: now,
+        }, false);
+
+        const [, folders] = await Promise.all([
+          new Promise((resolve) => setTimeout(resolve, 900)),
+          (async () => {
+            const accessToken = await getValidDriveAccessToken(user, env);
+            const q = encodeURIComponent("'root' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false");
+            const r = await fetch(
+              `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&orderBy=modifiedTime%20desc&pageSize=12`,
+              { headers: { Authorization: `Bearer ${accessToken}` } }
+            );
+            const d = await r.json().catch(() => ({}));
+            return (Array.isArray(d.files) ? d.files : []).map((f) => ({ id: String(f.id), name: String(f.name || '') }));
+          })(),
+        ]);
+
+        const items = await fsList(env, `pending_tg_batches/${batchId}/items`, 100);
+        const effectiveItems = items.length > 0 ? items : [{ messageId: Number(msg.message_id || 0), label, update }];
+        const view = buildTgBatchPickerView(effectiveItems, folders, [], user, batchId);
+
+        const sent = await tgApi(botToken, 'sendMessage', {
+          chat_id: chatId,
+          ...(effectiveItems.length === 1 ? { reply_to_message_id: msg.message_id } : {}),
+          text: view.text,
+          reply_markup: view.reply_markup,
+        });
+        const pickerMsgId = Number(sent?.result?.message_id || 0);
+
+        await Promise.all([
+          fsSet(env, `pending_tg_uploads/${batchId}`, {
+            uid: user.uid,
+            chatId,
+            batchId,
+            isBatch: true,
+            label: String(label).slice(0, 64),
+            folders,
+            stack: [],
+            pickerMessageId: pickerMsgId,
+            createdAt: now,
+            expiresAt,
+          }, false),
+          fsSet(env, activePath, {
+            pickerMessageId: pickerMsgId,
+            folders,
+            updatedAt: Date.now(),
+            expiresAt,
+          }, true),
+        ]);
+
+        if (pickerMsgId > 0) {
+          const latestItems = await fsList(env, `pending_tg_batches/${batchId}/items`, 100);
+          if (latestItems.length > effectiveItems.length) {
+            const updatedView = buildTgBatchPickerView(latestItems, folders, [], user, batchId);
+            await tgApi(botToken, 'editMessageText', {
+              chat_id: chatId,
+              message_id: pickerMsgId,
+              text: updatedView.text,
+              reply_markup: updatedView.reply_markup,
+            }).catch(() => {});
+          }
+        }
+        return true;
+      }
+
+      const active = await fsGet(env, activePath);
+      if (!active || !active.batchId) return false;
+      const joinedBatchId = String(active.batchId);
+      await fsSet(env, `pending_tg_batches/${joinedBatchId}/items/${itemDocId}`, {
+        messageId: Number(msg.message_id || 0),
+        label: String(label).slice(0, 64),
+        update,
+        createdAt: now,
+      }, false);
+
+      const pickerMsgId = Number(active.pickerMessageId || 0);
+      if (pickerMsgId > 0) {
+        const items = await fsList(env, `pending_tg_batches/${joinedBatchId}/items`, 100);
+        const folders = Array.isArray(active.folders) ? active.folders : [];
+        const stack = Array.isArray(active.stack) ? active.stack : [];
+        const updatedView = buildTgBatchPickerView(items, folders, stack, user, joinedBatchId);
+        await tgApi(botToken, 'editMessageText', {
+          chat_id: chatId,
+          message_id: pickerMsgId,
+          text: updatedView.text,
+          reply_markup: updatedView.reply_markup,
+        }).catch(() => {});
+      }
       return true;
     } catch {
       return false;
