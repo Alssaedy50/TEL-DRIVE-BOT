@@ -2349,6 +2349,7 @@ fun SmartBrowserScreen(
     }
 
     // Long-Press / Direct High-Res Image Action Dialog
+    val imgClipboardCtx = LocalContext.current
     controller.longPressedImage?.let { imgItem ->
         AlertDialog(
             onDismissRequest = { controller.longPressedImage = null },
@@ -2431,7 +2432,7 @@ fun SmartBrowserScreen(
                         ) { Text("فتح بتبويب مستقل", fontSize = 11.5.sp, color = BrandBlue) }
                         TextButton(
                             onClick = {
-                                val cm = browserCtx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                val cm = imgClipboardCtx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                 cm.setPrimaryClip(android.content.ClipData.newPlainText("Image URL", imgItem.url))
                                 controller.longPressedImage = null
                                 onStatusMessage("تم نسخ رابط الصورة بأعلى دقة.")
