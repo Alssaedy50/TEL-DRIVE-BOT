@@ -990,30 +990,29 @@ class SmartBrowserStateHolder(appContext: Context) {
     fun upgradeImageUrlToMaxResolution(rawUrl: String): String {
         if (!rawUrl.startsWith("http", ignoreCase = true)) return rawUrl
         var u = rawUrl.trim()
-        // 1. Unwrap WordPress Jetpack Photon CDN (i0.wp.com / i1.wp.com / i2.wp.com / i3.wp.com)
-        val wpPhoton = Regex("^https?://i[0-3]\.wp\.com/(.+?)(?:\?.*)?$", RegexOption.IGNORE_CASE).find(u)
+        // 1. Unwrap WordPress Jetpack Photon CDN (i0.wp.com .. i3.wp.com)
+        val wpPhoton = Regex("^https?://i[0-3]\\.wp\\.com/(.+?)(?:\\?.*)?$", RegexOption.IGNORE_CASE).find(u)
         if (wpPhoton != null) {
             u = "https://" + wpPhoton.groupValues[1]
         }
         // 2. WordPress /wp-content/uploads/ thumbnail suffix (-300x200, -1024x680, -scaled)
         if (u.contains("/wp-content/uploads/", ignoreCase = true)) {
             val basePart = u.substringBefore('?')
-            val stripped = basePart
-                .replace(Regex("-\d{2,4}x\d{2,4}(?=\.(jpe?g|png|webp|gif)$)", RegexOption.IGNORE_CASE), "")
-                .replace(Regex("-scaled(?=\.(jpe?g|png|webp|gif)$)", RegexOption.IGNORE_CASE), "")
-            u = stripped
+            u = basePart
+                .replace(Regex("-\\d{2,4}x\\d{2,4}(?=\\.(jpe?g|png|webp|gif)$)", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("-scaled(?=\\.(jpe?g|png|webp|gif)$)", RegexOption.IGNORE_CASE), "")
         }
         // 3. Google / Blogger / GoogleUserContent (=s400, =w800-h600, /s640/) -> =s0 (original unscaled!)
         if (u.contains("googleusercontent.com", ignoreCase = true) ||
             u.contains("bp.blogspot.com", ignoreCase = true) ||
             u.contains("ggpht.com", ignoreCase = true)
         ) {
-            u = u.replace(Regex("=[swh]\d+[^&/?]*$", RegexOption.IGNORE_CASE), "=s0")
-            u = u.replace(Regex("/[swh]\d+(?:-[a-z0-9]+)*/", RegexOption.IGNORE_CASE), "/s0/")
+            u = u.replace(Regex("=[swh]\\d+[^&/?]*$", RegexOption.IGNORE_CASE), "=s0")
+            u = u.replace(Regex("/[swh]\\d+(?:-[a-z0-9]+)*/", RegexOption.IGNORE_CASE), "/s0/")
         }
         // 4. Wikimedia / Wikipedia /thumb/.../800px-Name.ext -> original
         if (u.contains("upload.wikimedia.org", ignoreCase = true) && u.contains("/thumb/", ignoreCase = true)) {
-            val wiki = Regex("^(https?://upload\.wikimedia\.org/wikipedia/[^/]+)/thumb/([^/]+/[^/]+/[^/]+)/\d+px-[^/]+$", RegexOption.IGNORE_CASE).find(u)
+            val wiki = Regex("^(https?://upload\\.wikimedia\\.org/wikipedia/[^/]+)/thumb/([^/]+/[^/]+/[^/]+)/\\d+px-[^/]+$", RegexOption.IGNORE_CASE).find(u)
             if (wiki != null) {
                 u = "${wiki.groupValues[1]}/${wiki.groupValues[2]}"
             }
@@ -1043,7 +1042,7 @@ class SmartBrowserStateHolder(appContext: Context) {
               if (!meta) {
                 meta = document.createElement('meta');
                 meta.name = 'viewport';
-                document.head && document.head.appendChild(meta);
+                if (document.head) document.head.appendChild(meta);
               }
               meta.content = 'width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=8.0, user-scalable=yes';
               document.documentElement.style.background = '#0C1016';
@@ -1066,16 +1065,14 @@ class SmartBrowserStateHolder(appContext: Context) {
             })();
         """.trimIndent()
         view.evaluateJavascript(js) { raw ->
-            val cleaned = raw?.trim()?.removeSurrounding(""")
-                ?.replace("\/", "/")
-                ?.replace("\u0026", "&")
+            val cleaned = raw?.trim()?.removeSurrounding("\"")
+                ?.replace("\\/", "/")
+                ?.replace("\\u0026", "&")
                 .orEmpty()
-            if (cleaned.startsWith("http")) {
-                activeDirectImageUrl = cleaned
-            } else if (isDirectImageUrl(pageUrl)) {
-                activeDirectImageUrl = pageUrl
-            } else {
-                activeDirectImageUrl = ""
+            activeDirectImageUrl = when {
+                cleaned.startsWith("http") -> cleaned
+                isDirectImageUrl(pageUrl) -> pageUrl
+                else -> ""
             }
         }
     }
@@ -1105,7 +1102,7 @@ class SmartBrowserStateHolder(appContext: Context) {
                 var el = imgs[i];
                 var s1 = el.currentSrc || '';
                 var s2 = el.src || '';
-                if (s1 === target || s2 === target || (target && (s1.indexOf(target) >= 0 || target.indexOf(s2) >= 0 && s2.length > 12))) {
+                if (s1 === target || s2 === target || (target && (s1.indexOf(target) >= 0 || (s2.length > 12 && target.indexOf(s2) >= 0)))) {
                   var cands = [
                     el.getAttribute('data-orig-file'),
                     el.getAttribute('data-full-url'),
@@ -1133,9 +1130,9 @@ class SmartBrowserStateHolder(appContext: Context) {
             })();
         """.trimIndent()
         webView.evaluateJavascript(js) { raw ->
-            val domBest = raw?.trim()?.removeSurrounding(""")
-                ?.replace("\/", "/")
-                ?.replace("\u0026", "&")
+            val domBest = raw?.trim()?.removeSurrounding("\"")
+                ?.replace("\\/", "/")
+                ?.replace("\\u0026", "&")
                 .orEmpty()
                 .ifBlank { rawHitUrl }
             openHighResImageSheet(rawHitUrl, domBest)
@@ -1445,7 +1442,8 @@ fun SmartBrowserScreen(
             .background(SurfaceDark)
     ) {
         // Single-Row Compact Chrome-Style Top Bar (Search + Tabs + Media Badge + Popup Menu)
-        var showOptionsMenu by remember { mutableStateOf(false) }
+        val browserCtx = LocalContext.current
+    var showOptionsMenu by remember { mutableStateOf(false) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2433,7 +2431,7 @@ fun SmartBrowserScreen(
                         ) { Text("فتح بتبويب مستقل", fontSize = 11.5.sp, color = BrandBlue) }
                         TextButton(
                             onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                val cm = browserCtx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                 cm.setPrimaryClip(android.content.ClipData.newPlainText("Image URL", imgItem.url))
                                 controller.longPressedImage = null
                                 onStatusMessage("تم نسخ رابط الصورة بأعلى دقة.")
