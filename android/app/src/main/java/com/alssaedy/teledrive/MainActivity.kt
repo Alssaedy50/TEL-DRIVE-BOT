@@ -13,6 +13,7 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -32,6 +33,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.lifecycle.lifecycleScope
 import com.alssaedy.teledrive.studio.DocumentStudioScreen
+import com.alssaedy.teledrive.studio.DocumentViewerDialog
 import com.alssaedy.teledrive.ui.*
 import com.alssaedy.teledrive.ui.theme.AccentPillBg
 import com.alssaedy.teledrive.ui.theme.BrandBlue
@@ -114,6 +116,9 @@ class MainActivity : ComponentActivity() {
                         )
                     } else {
                         var activeTab by rememberSaveable { mutableIntStateOf(0) }
+                        var activePdfViewer by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+                        var pendingEditPdfUri by remember { mutableStateOf<Uri?>(null) }
+                        Box(modifier = Modifier.fillMaxSize()) {
                         Scaffold(
                             snackbarHost = {
                                 SnackbarHost(snackbarHostState) { data ->
@@ -228,7 +233,10 @@ class MainActivity : ComponentActivity() {
                                         sharedImageUris = sharedStudioImages.value,
                                         onConsumeSharedImages = { sharedStudioImages.value = emptyList() },
                                         onUploadFileToDrive = { uri -> viewModel.uploadPickedLocalFile(uri) },
-                                        onMessage = viewModel::showMessage
+                                        onMessage = viewModel::showMessage,
+                                        onOpenPdfViewer = { uri, title -> activePdfViewer = uri to title },
+                                        externalEditPdfUri = pendingEditPdfUri,
+                                        onConsumeExternalEditPdf = { pendingEditPdfUri = null }
                                     )
                                     4 -> SettingsScreen(
                                         state = state,
@@ -255,6 +263,21 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                             }
+                        }
+                        activePdfViewer?.let { (pdfUri, pdfTitle) ->
+                            DocumentViewerDialog(
+                                pdfUri = pdfUri,
+                                title = pdfTitle,
+                                onDismiss = { activePdfViewer = null },
+                                onEditInStudio = { editTarget ->
+                                    activePdfViewer = null
+                                    activeTab = 5
+                                    pendingEditPdfUri = editTarget
+                                },
+                                onUploadToDrive = { u, _ -> viewModel.uploadPickedLocalFile(u) },
+                                onMessage = viewModel::showMessage
+                            )
+                        }
                         }
                     }
                 }

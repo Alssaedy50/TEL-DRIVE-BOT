@@ -1045,22 +1045,22 @@ class SmartBrowserStateHolder(appContext: Context) {
                 if (document.head) document.head.appendChild(meta);
               }
               meta.content = 'width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=8.0, user-scalable=yes';
-              document.documentElement.style.background = '#0C1016';
-              document.documentElement.style.height = '100%';
-              document.body.style.margin = '0';
-              document.body.style.padding = '12px 0 88px 0';
-              document.body.style.minHeight = '100vh';
-              document.body.style.boxSizing = 'border-box';
-              document.body.style.display = 'flex';
-              document.body.style.alignItems = 'center';
-              document.body.style.justifyContent = 'center';
-              document.body.style.background = '#0C1016';
-              img.style.maxWidth = '100%';
-              img.style.height = 'auto';
-              img.style.width = 'auto';
-              img.style.objectFit = 'contain';
-              img.style.display = 'block';
-              img.style.margin = 'auto';
+              img.removeAttribute('width');
+              img.removeAttribute('height');
+              function fitStage() {
+                var h = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0);
+                document.documentElement.style.cssText = 'margin:0;padding:0;width:100%;height:100%;background:#0C1016;';
+                document.body.style.cssText = 'margin:0;padding:12px 0 92px 0;width:100%;min-height:' + (h > 100 ? h + 'px' : '100vh') + ';box-sizing:border-box;display:flex;align-items:center;justify-content:center;background:#0C1016;';
+                img.style.cssText = 'display:block;max-width:100%;max-height:' + (h > 140 ? (h - 108) + 'px' : '82vh') + ';width:auto;height:auto;object-fit:contain;margin:auto;box-shadow:0 6px 24px rgba(0,0,0,0.45);';
+              }
+              fitStage();
+              if (!window.__naqelImgFitBound) {
+                window.__naqelImgFitBound = true;
+                window.addEventListener('resize', fitStage);
+                img.addEventListener('load', fitStage);
+              }
+              setTimeout(fitStage, 120);
+              setTimeout(fitStage, 350);
               return img.currentSrc || img.src || window.location.href || '';
             })();
         """.trimIndent()

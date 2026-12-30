@@ -51,7 +51,10 @@ fun DocumentStudioScreen(
     sharedImageUris: List<Uri>,
     onConsumeSharedImages: () -> Unit,
     onUploadFileToDrive: (Uri) -> Unit,
-    onMessage: (String) -> Unit
+    onMessage: (String) -> Unit,
+    onOpenPdfViewer: (Uri, String) -> Unit = { _, _ -> },
+    externalEditPdfUri: Uri? = null,
+    onConsumeExternalEditPdf: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -81,9 +84,21 @@ fun DocumentStudioScreen(
     val editPages = remember { mutableStateListOf<StudioPdfPageSpec>() }
     var rangeInput by rememberSaveable { mutableStateOf("") }
 
-    // Viewer state
-    var viewerUri by remember { mutableStateOf<Uri?>(null) }
-    var viewerTitle by remember { mutableStateOf("") }
+    // Open PDF in root full-screen viewer overlay
+    LaunchedEffect(externalEditPdfUri) {
+        val editTarget = externalEditPdfUri ?: return@LaunchedEffect
+        subTab = 2
+        val info = withContext(Dispatchers.IO) {
+            DocumentStudioEngine.inspectPdfItem(context, editTarget, UUID.randomUUID().toString())
+        }
+        editPdfUri = editTarget
+        editPdfName = info.name
+        editPages.clear()
+        for (i in 0 until info.pageCount) {
+            editPages.add(StudioPdfPageSpec(sourcePageIndex = i, rotationDeg = 0, selected = true))
+        }
+        onConsumeExternalEditPdf()
+    }
 
     // Last produced output dialog
     var lastOutputFile by remember { mutableStateOf<File?>(null) }
@@ -704,29 +719,7 @@ fun DocumentStudioScreen(
         )
     }
 
-    viewerUri?.let { uri ->
-        DocumentViewerDialog(
-            pdfUri = uri,
-            title = viewerTitle,
-            onDismiss = { viewerUri = null },
-            onEditInStudio = { editTarget ->
-                subTab = 2
-                scope.launch {
-                    val info = withContext(Dispatchers.IO) {
-                        DocumentStudioEngine.inspectPdfItem(context, editTarget, UUID.randomUUID().toString())
-                    }
-                    editPdfUri = editTarget
-                    editPdfName = info.name
-                    editPages.clear()
-                    for (i in 0 until info.pageCount) {
-                        editPages.add(StudioPdfPageSpec(sourcePageIndex = i, rotationDeg = 0, selected = true))
-                    }
-                }
-            },
-            onUploadToDrive = { u, _ -> onUploadFileToDrive(u) },
-            onMessage = onMessage
-        )
-    }
+
 }
 
 @Composable
