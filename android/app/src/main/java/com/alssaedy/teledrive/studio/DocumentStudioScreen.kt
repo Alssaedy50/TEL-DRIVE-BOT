@@ -180,8 +180,7 @@ fun DocumentStudioScreen(
     ) { uri ->
         if (uri != null) {
             val (name, _, _) = DocumentStudioEngine.queryFileMeta(context, uri)
-            viewerUri = uri
-            viewerTitle = name
+            onOpenPdfViewer(uri, name)
         }
     }
 
@@ -690,8 +689,7 @@ fun DocumentStudioScreen(
                         TextButton(onClick = {
                             val u = fileToContentUri(file)
                             lastOutputFile = null
-                            viewerUri = u
-                            viewerTitle = file.name
+                            onOpenPdfViewer(u, file.name)
                         }) { Text("عرض", color = BrandBlue) }
                     }
                     TextButton(onClick = {
