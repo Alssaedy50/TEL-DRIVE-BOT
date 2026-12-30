@@ -437,11 +437,11 @@ object DocumentStudioEngine {
         val canvas = android.graphics.Canvas(out)
         val paint = Paint()
         val matrix = when (mode) {
-            1 -> ColorMatrix( // Inverted Dark Reading Mode
+            1 -> ColorMatrix( // Hue-Preserving Smart Dark Mode (inverts luminance, keeps medical stain hues!)
                 floatArrayOf(
-                    -0.92f, 0f, 0f, 0f, 238f,
-                    0f, -0.92f, 0f, 0f, 238f,
-                    0f, 0f, -0.90f, 0f, 242f,
+                    0.574f, -0.715f, -0.715f, 0f, 235f,
+                    -0.213f, 0.285f, -0.715f, 0f, 235f,
+                    -0.213f, -0.715f, 0.285f, 0f, 238f,
                     0f, 0f, 0f, 1f, 0f
                 )
             )

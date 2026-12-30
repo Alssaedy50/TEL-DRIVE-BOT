@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -216,7 +217,7 @@ fun DocumentStudioScreen(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             val tabs = listOf(
-                0 to "صور←PDF",
+                0 to "صور لـ PDF",
                 1 to "دمج PDF",
                 2 to "تحرير/تقسيم",
                 3 to "العارض"
@@ -809,7 +810,7 @@ private fun EditPdfPageTile(
     ) {
         Box(modifier = Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF1E293B))) {
             if (thumb != null) {
-                Image(bitmap = thumb!!.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                Image(bitmap = thumb!!.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = spec.rotationDeg.toFloat() })
             }
             Icon(
                 if (spec.selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,

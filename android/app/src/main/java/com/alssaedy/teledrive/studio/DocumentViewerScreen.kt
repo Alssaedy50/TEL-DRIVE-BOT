@@ -64,6 +64,7 @@ fun DocumentViewerDialog(
     var offsetY by remember { mutableFloatStateOf(0f) }
     var extractedText by remember { mutableStateOf<String?>(null) }
     var extracting by remember { mutableStateOf(false) }
+    var showToolsMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(pdfUri) {
         pageCount = withContext(Dispatchers.IO) {
@@ -104,7 +105,7 @@ fun DocumentViewerDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = true)
     ) {
         Column(
             modifier = Modifier
@@ -113,18 +114,18 @@ fun DocumentViewerDialog(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Top Pro HUD Bar
+            // Clean 1-line Top Pro HUD Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color(0xFF0F172A))
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Rounded.Close, contentDescription = "إغلاق", tint = Color.White)
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                     Text(
                         text = title.ifBlank { "مستند PDF" },
                         color = Color.White,
@@ -134,9 +135,10 @@ fun DocumentViewerDialog(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (pageCount > 0) "صفحة ${currentPage + 1} من $pageCount • وضع $modeLabel" else "جارٍ التحميل...",
+                        text = if (pageCount > 0) "صفحة ${currentPage + 1} من $pageCount • $modeLabel" else "جارٍ التحميل...",
                         color = TextMuted,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        maxLines = 1
                     )
                 }
                 IconButton(onClick = { readingMode = (readingMode + 1) % 3 }) {
@@ -150,40 +152,66 @@ fun DocumentViewerDialog(
                         tint = Color(0xFF60A5FA)
                     )
                 }
-                IconButton(
-                    onClick = {
-                        if (extracting) return@IconButton
-                        extracting = true
-                        scope.launch {
-                            val txt = runCatching {
-                                DocumentStudioEngine.extractPdfText(context, pdfUri)
-                            }.getOrDefault("")
-                            extracting = false
-                            extractedText = txt.ifBlank { "لا يوجد نص قابل للاستخراج في هذا المستند (قد يكون مصوّراً)." }
-                        }
+                Box {
+                    IconButton(onClick = { showToolsMenu = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "أدوات", tint = Color.White)
                     }
-                ) {
-                    Icon(Icons.Rounded.TextSnippet, contentDescription = "استخراج النص", tint = Color(0xFF34D399))
-                }
-                if (onEditInStudio != null) {
-                    IconButton(onClick = {
-                        onDismiss()
-                        onEditInStudio(pdfUri)
-                    }) {
-                        Icon(Icons.Rounded.Edit, contentDescription = "تحرير في الاستوديو", tint = Color(0xFFFBBF24))
-                    }
-                }
-                IconButton(onClick = {
-                    runCatching {
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "application/pdf"
-                            putExtra(Intent.EXTRA_STREAM, pdfUri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    DropdownMenu(
+                        expanded = showToolsMenu,
+                        onDismissRequest = { showToolsMenu = false },
+                        modifier = Modifier.background(CardDark)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("استخراج النص", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Rounded.TextSnippet, contentDescription = null, tint = Color(0xFF34D399)) },
+                            onClick = {
+                                showToolsMenu = false
+                                if (extracting) return@DropdownMenuItem
+                                extracting = true
+                                scope.launch {
+                                    val txt = runCatching { DocumentStudioEngine.extractPdfText(context, pdfUri) }.getOrDefault("")
+                                    extracting = false
+                                    extractedText = txt.ifBlank { "لا يوجد نص قابل للاستخراج في هذا المستند (قد يكون مصوّراً)." }
+                                }
+                            }
+                        )
+                        if (onEditInStudio != null) {
+                            DropdownMenuItem(
+                                text = { Text("تحرير وتقسيم في الاستوديو", color = Color.White) },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, tint = Color(0xFFFBBF24)) },
+                                onClick = {
+                                    showToolsMenu = false
+                                    onDismiss()
+                                    onEditInStudio(pdfUri)
+                                }
+                            )
                         }
-                        context.startActivity(Intent.createChooser(shareIntent, "مشاركة المستند"))
-                    }.onFailure { onMessage("تعذّر مشاركة الملف.") }
-                }) {
-                    Icon(Icons.Rounded.Share, contentDescription = "مشاركة", tint = Color.White)
+                        if (onUploadToDrive != null) {
+                            DropdownMenuItem(
+                                text = { Text("رفع إلى جوجل درايف", color = Color.White) },
+                                leadingIcon = { Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = BrandBlue) },
+                                onClick = {
+                                    showToolsMenu = false
+                                    onUploadToDrive(pdfUri, title)
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("مشاركة المستند", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, tint = Color.White) },
+                            onClick = {
+                                showToolsMenu = false
+                                runCatching {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/pdf"
+                                        putExtra(Intent.EXTRA_STREAM, pdfUri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "مشاركة المستند"))
+                                }.onFailure { onMessage("تعذّر مشاركة الملف.") }
+                            }
+                        )
+                    }
                 }
             }
 
@@ -255,7 +283,7 @@ fun DocumentViewerDialog(
                             Icon(Icons.Rounded.ChevronRight, contentDescription = "السابقة", tint = if (currentPage > 0) Color.White else TextMuted)
                         }
                         Text(
-                            text = "${currentPage + 1} / $pageCount",
+                            text = "صفحة ${currentPage + 1} من $pageCount",
                             color = Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,

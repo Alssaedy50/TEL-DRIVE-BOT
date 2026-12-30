@@ -334,6 +334,10 @@ class SmartBrowserStateHolder(appContext: Context) {
     var showDetectedSheet by mutableStateOf(false)
     var showTabsSheet by mutableStateOf(false)
     var isCapturingBlob by mutableStateOf(false)
+    var activeDirectImageUrl by mutableStateOf("")
+    var longPressedImage by mutableStateOf<DetectedMediaItem?>(null)
+    var longPressedImageUpgraded by mutableStateOf(false)
+    var resolvingImage by mutableStateOf(false)
     var pageError by mutableStateOf<Pair<String, String>?>(null)
 
     var onBlobFileSavedCallback: ((savedUri: String, fileName: String, mimeType: String, sizeBytes: Long, destination: String) -> Unit)? = null
@@ -695,6 +699,9 @@ class SmartBrowserStateHolder(appContext: Context) {
                         applyZoomToWebView(view, pageZoom)
                         view.postDelayed({ applyZoomToWebView(view, pageZoom) }, 700L)
                     }
+                    if (view != null && activeTabId == rec.id) {
+                        enhanceDirectImagePageIfNeeded(view, url.orEmpty())
+                    }
                     scanPageDom(view)
                 }
 
@@ -737,6 +744,20 @@ class SmartBrowserStateHolder(appContext: Context) {
                     )
                     showDetectedSheet = true
                 }
+            }
+
+            setOnLongClickListener { v ->
+                val webView = v as? WebView ?: return@setOnLongClickListener false
+                val hit = webView.hitTestResult
+                val t = hit.type
+                if (t == WebView.HitTestResult.IMAGE_TYPE || t == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
+                    val rawHitUrl = hit.extra.orEmpty().trim()
+                    if (rawHitUrl.startsWith("http") || rawHitUrl.startsWith("data:image/")) {
+                        resolveBestImageFromDomAndOpen(webView, rawHitUrl)
+                        return@setOnLongClickListener true
+                    }
+                }
+                false
             }
         }
 
@@ -959,6 +980,234 @@ class SmartBrowserStateHolder(appContext: Context) {
         saveDetected(emptyList())
     }
 
+    private fun isDirectImageUrl(url: String): Boolean {
+        val clean = url.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+        return clean.endsWith(".jpg") || clean.endsWith(".jpeg") || clean.endsWith(".png") ||
+            clean.endsWith(".webp") || clean.endsWith(".gif") || clean.endsWith(".bmp") ||
+            clean.endsWith(".svg") || clean.endsWith(".avif")
+    }
+
+    fun upgradeImageUrlToMaxResolution(rawUrl: String): String {
+        if (!rawUrl.startsWith("http", ignoreCase = true)) return rawUrl
+        var u = rawUrl.trim()
+        // 1. Unwrap WordPress Jetpack Photon CDN (i0.wp.com / i1.wp.com / i2.wp.com / i3.wp.com)
+        val wpPhoton = Regex("^https?://i[0-3]\.wp\.com/(.+?)(?:\?.*)?$", RegexOption.IGNORE_CASE).find(u)
+        if (wpPhoton != null) {
+            u = "https://" + wpPhoton.groupValues[1]
+        }
+        // 2. WordPress /wp-content/uploads/ thumbnail suffix (-300x200, -1024x680, -scaled)
+        if (u.contains("/wp-content/uploads/", ignoreCase = true)) {
+            val basePart = u.substringBefore('?')
+            val stripped = basePart
+                .replace(Regex("-\d{2,4}x\d{2,4}(?=\.(jpe?g|png|webp|gif)$)", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("-scaled(?=\.(jpe?g|png|webp|gif)$)", RegexOption.IGNORE_CASE), "")
+            u = stripped
+        }
+        // 3. Google / Blogger / GoogleUserContent (=s400, =w800-h600, /s640/) -> =s0 (original unscaled!)
+        if (u.contains("googleusercontent.com", ignoreCase = true) ||
+            u.contains("bp.blogspot.com", ignoreCase = true) ||
+            u.contains("ggpht.com", ignoreCase = true)
+        ) {
+            u = u.replace(Regex("=[swh]\d+[^&/?]*$", RegexOption.IGNORE_CASE), "=s0")
+            u = u.replace(Regex("/[swh]\d+(?:-[a-z0-9]+)*/", RegexOption.IGNORE_CASE), "/s0/")
+        }
+        // 4. Wikimedia / Wikipedia /thumb/.../800px-Name.ext -> original
+        if (u.contains("upload.wikimedia.org", ignoreCase = true) && u.contains("/thumb/", ignoreCase = true)) {
+            val wiki = Regex("^(https?://upload\.wikimedia\.org/wikipedia/[^/]+)/thumb/([^/]+/[^/]+/[^/]+)/\d+px-[^/]+$", RegexOption.IGNORE_CASE).find(u)
+            if (wiki != null) {
+                u = "${wiki.groupValues[1]}/${wiki.groupValues[2]}"
+            }
+        }
+        // 5. Twitter / X pbs.twimg.com -> name=orig
+        if (u.contains("pbs.twimg.com/media/", ignoreCase = true)) {
+            u = if (u.contains("name=", ignoreCase = true)) {
+                u.replace(Regex("name=[a-z0-9_]+", RegexOption.IGNORE_CASE), "name=orig")
+            } else if (u.contains('?')) {
+                "$u&name=orig"
+            } else {
+                "$u?name=orig"
+            }
+        }
+        return u
+    }
+
+    private fun enhanceDirectImagePageIfNeeded(view: WebView, pageUrl: String) {
+        val js = """
+            (function(){
+              var isImgDoc = (document.contentType && document.contentType.indexOf('image/') === 0) ||
+                (document.body && document.body.children && document.body.children.length === 1 && document.body.children[0].tagName === 'IMG');
+              if (!isImgDoc) return '';
+              var img = document.querySelector('img');
+              if (!img) return '';
+              var meta = document.querySelector('meta[name="viewport"]');
+              if (!meta) {
+                meta = document.createElement('meta');
+                meta.name = 'viewport';
+                document.head && document.head.appendChild(meta);
+              }
+              meta.content = 'width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=8.0, user-scalable=yes';
+              document.documentElement.style.background = '#0C1016';
+              document.documentElement.style.height = '100%';
+              document.body.style.margin = '0';
+              document.body.style.padding = '12px 0 88px 0';
+              document.body.style.minHeight = '100vh';
+              document.body.style.boxSizing = 'border-box';
+              document.body.style.display = 'flex';
+              document.body.style.alignItems = 'center';
+              document.body.style.justifyContent = 'center';
+              document.body.style.background = '#0C1016';
+              img.style.maxWidth = '100%';
+              img.style.height = 'auto';
+              img.style.width = 'auto';
+              img.style.objectFit = 'contain';
+              img.style.display = 'block';
+              img.style.margin = 'auto';
+              return img.currentSrc || img.src || window.location.href || '';
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js) { raw ->
+            val cleaned = raw?.trim()?.removeSurrounding(""")
+                ?.replace("\/", "/")
+                ?.replace("\u0026", "&")
+                .orEmpty()
+            if (cleaned.startsWith("http")) {
+                activeDirectImageUrl = cleaned
+            } else if (isDirectImageUrl(pageUrl)) {
+                activeDirectImageUrl = pageUrl
+            } else {
+                activeDirectImageUrl = ""
+            }
+        }
+    }
+
+    private fun resolveBestImageFromDomAndOpen(webView: WebView, rawHitUrl: String) {
+        val safeHit = JSONObject.quote(rawHitUrl)
+        val js = """
+            (function(){
+              var target = $safeHit;
+              function pickBestSrcset(ss) {
+                if (!ss) return '';
+                var best = ''; var bestW = 0;
+                ss.split(',').forEach(function(part){
+                  var segs = part.trim().split(/\s+/);
+                  if (!segs[0]) return;
+                  var score = 1;
+                  if (segs[1]) {
+                    var n = parseFloat(segs[1]);
+                    if (!isNaN(n)) score = segs[1].indexOf('w') >= 0 ? n : n * 1000;
+                  }
+                  if (score >= bestW) { bestW = score; best = segs[0]; }
+                });
+                return best;
+              }
+              var imgs = document.querySelectorAll('img');
+              for (var i = 0; i < imgs.length; i++) {
+                var el = imgs[i];
+                var s1 = el.currentSrc || '';
+                var s2 = el.src || '';
+                if (s1 === target || s2 === target || (target && (s1.indexOf(target) >= 0 || target.indexOf(s2) >= 0 && s2.length > 12))) {
+                  var cands = [
+                    el.getAttribute('data-orig-file'),
+                    el.getAttribute('data-full-url'),
+                    el.getAttribute('data-large-file'),
+                    el.getAttribute('data-original'),
+                    el.getAttribute('data-src'),
+                    pickBestSrcset(el.getAttribute('srcset') || el.srcset || '')
+                  ];
+                  var pic = el.closest && el.closest('picture');
+                  if (pic) {
+                    pic.querySelectorAll('source[srcset]').forEach(function(srcEl){
+                      cands.push(pickBestSrcset(srcEl.getAttribute('srcset') || ''));
+                    });
+                  }
+                  var a = el.closest && el.closest('a[href]');
+                  if (a && a.href && /\.(jpe?g|png|webp|gif|bmp)(\?|$)/i.test(a.href)) {
+                    cands.unshift(a.href);
+                  }
+                  for (var j = 0; j < cands.length; j++) {
+                    if (cands[j] && cands[j].indexOf('http') === 0) return cands[j];
+                  }
+                }
+              }
+              return target;
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js) { raw ->
+            val domBest = raw?.trim()?.removeSurrounding(""")
+                ?.replace("\/", "/")
+                ?.replace("\u0026", "&")
+                .orEmpty()
+                .ifBlank { rawHitUrl }
+            openHighResImageSheet(rawHitUrl, domBest)
+        }
+    }
+
+    fun openHighResImageSheet(rawUrl: String, domBestUrl: String = rawUrl) {
+        val baseUrl = domBestUrl.ifBlank { rawUrl }
+        val upgradedUrl = upgradeImageUrlToMaxResolution(baseUrl)
+        val ext = baseUrl.substringBefore('?').substringAfterLast('.', "jpg").lowercase(Locale.US)
+            .takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "avif") } ?: "jpg"
+        val mime = when (ext) {
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "bmp" -> "image/bmp"
+            "svg" -> "image/svg+xml"
+            else -> "image/jpeg"
+        }
+        val cookies = runCatching { CookieManager.getInstance().getCookie(baseUrl).orEmpty() }.getOrDefault("")
+        val referer = currentUrl
+        val initialItem = DetectedMediaItem(
+            url = baseUrl,
+            title = guessFileName(upgradedUrl, currentTitle, ext),
+            mimeType = mime,
+            ext = ext,
+            sizeBytes = 0L,
+            referer = referer,
+            cookies = cookies,
+            isAudio = false
+        )
+        longPressedImage = initialItem
+        longPressedImageUpgraded = (domBestUrl != rawUrl && domBestUrl.isNotBlank())
+        resolvingImage = true
+
+        val ua = if (desktopMode) DESKTOP_CHROME_UA else MOBILE_CHROME_UA
+        scope.launch {
+            var chosenUrl = baseUrl
+            var chosenSize = 0L
+            var chosenMime = mime
+            var upgradedOk = (domBestUrl != rawUrl && domBestUrl.isNotBlank())
+
+            if (upgradedUrl != baseUrl) {
+                val (upLen, upMime) = probeMediaMeta(upgradedUrl, cookies, referer, ua)
+                if (upLen > 0L || upMime.startsWith("image/", ignoreCase = true)) {
+                    chosenUrl = upgradedUrl
+                    chosenSize = upLen
+                    if (upMime.startsWith("image/", ignoreCase = true)) chosenMime = upMime
+                    upgradedOk = true
+                }
+            }
+            if (chosenSize <= 0L) {
+                val (baseLen, baseMime) = probeMediaMeta(chosenUrl, cookies, referer, ua)
+                if (baseLen > 0L) chosenSize = baseLen
+                if (baseMime.startsWith("image/", ignoreCase = true)) chosenMime = baseMime
+            }
+            val finalExt = chosenUrl.substringBefore('?').substringAfterLast('.', ext).lowercase(Locale.US)
+                .takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "avif") } ?: ext
+            val finalCookies = runCatching { CookieManager.getInstance().getCookie(chosenUrl).orEmpty() }.getOrDefault(cookies)
+            longPressedImage = initialItem.copy(
+                url = chosenUrl,
+                title = guessFileName(chosenUrl, currentTitle, finalExt),
+                mimeType = chosenMime,
+                ext = finalExt,
+                sizeBytes = chosenSize,
+                cookies = finalCookies
+            )
+            longPressedImageUpgraded = upgradedOk
+            resolvingImage = false
+        }
+    }
+
     fun scanPageDom(targetView: WebView? = activeRecord().webView) {
         val wv = targetView ?: return
         if (currentUrl.isBlank()) return
@@ -968,6 +1217,16 @@ class SmartBrowserStateHolder(appContext: Context) {
               document.querySelectorAll('video, audio, source, a[download]').forEach(function(el){
                 var s = el.currentSrc || el.src || el.href || el.getAttribute('src') || el.getAttribute('href');
                 if (s && (s.indexOf('http') === 0 || s.indexOf('blob:') === 0)) out.push(s);
+              });
+              document.querySelectorAll('img').forEach(function(img){
+                var nw = img.naturalWidth || img.width || 0;
+                var nh = img.naturalHeight || img.height || 0;
+                if (nw >= 300 && nh >= 200) {
+                  var a = img.closest && img.closest('a[href]');
+                  var best = (a && a.href && /\.(jpe?g|png|webp|gif)(\?|$)/i.test(a.href)) ? a.href :
+                    (img.getAttribute('data-orig-file') || img.getAttribute('data-full-url') || img.getAttribute('data-large-file') || img.currentSrc || img.src || '');
+                  if (best && best.indexOf('http') === 0) out.push('IMG::' + best);
+                }
               });
               return out.join('\n');
             })();
@@ -979,10 +1238,18 @@ class SmartBrowserStateHolder(appContext: Context) {
                 ?.replace("\\u0026", "&")
                 .orEmpty()
             cleaned.lines().map { it.trim() }
-                .filter { it.startsWith("http") || it.startsWith("blob:") }
-                .forEach { foundUrl ->
-                    val hit = looksLikeMediaOrFileUrl(foundUrl) ?: ("mp4" to "video/mp4")
-                    registerCandidate(foundUrl, hit.first, hit.second)
+                .filter { it.startsWith("http") || it.startsWith("blob:") || it.startsWith("IMG::http") }
+                .forEach { rawLine ->
+                    if (rawLine.startsWith("IMG::")) {
+                        val imgUrl = upgradeImageUrlToMaxResolution(rawLine.removePrefix("IMG::"))
+                        val ext = imgUrl.substringBefore('?').substringAfterLast('.', "jpg").lowercase(Locale.US)
+                            .takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif") } ?: "jpg"
+                        val mime = if (ext == "png") "image/png" else if (ext == "webp") "image/webp" else "image/jpeg"
+                        registerCandidate(imgUrl, ext, mime)
+                    } else {
+                        val hit = looksLikeMediaOrFileUrl(rawLine) ?: ("mp4" to "video/mp4")
+                        registerCandidate(rawLine, hit.first, hit.second)
+                    }
                 }
         }
     }
@@ -996,24 +1263,10 @@ class SmartBrowserStateHolder(appContext: Context) {
     ) {
         val cleanKey = rawUrl.substringBefore("&bytestart=").substringBefore("&range=")
         if (!seenKeys.add(cleanKey)) return
-        val referer = currentUrl
         val cookies = if (rawUrl.startsWith("http")) {
-            val direct = runCatching { CookieManager.getInstance().getCookie(rawUrl).orEmpty() }.getOrDefault("")
-            if (direct.isNotBlank()) direct else runCatching {
-                val urlHost = Uri.parse(rawUrl).host.orEmpty().lowercase()
-                val refHost = Uri.parse(referer).host.orEmpty().lowercase()
-                if (referer.startsWith("http") && urlHost.isNotBlank() && refHost.isNotBlank() &&
-                    (urlHost == refHost || urlHost.endsWith(".$refHost") || refHost.endsWith(".$urlHost") ||
-                        (urlHost.contains("google") && refHost.contains("google")) ||
-                        (urlHost.contains("fbcdn") && refHost.contains("facebook")) ||
-                        (urlHost.contains("cdninstagram") && refHost.contains("instagram")) ||
-                        (urlHost.contains("tiktok") && refHost.contains("tiktok")) ||
-                        (urlHost.contains("twimg") && (refHost.contains("x.com") || refHost.contains("twitter"))))
-                ) {
-                    CookieManager.getInstance().getCookie(referer).orEmpty()
-                } else ""
-            }.getOrDefault("")
+            runCatching { CookieManager.getInstance().getCookie(rawUrl).orEmpty() }.getOrDefault("")
         } else ""
+        val referer = currentUrl
         val isAudio = mimeHint.startsWith("audio/") || extHint in setOf("mp3", "m4a", "ogg", "wav")
         val title = explicitName.ifBlank { guessFileName(rawUrl, currentTitle, extHint) }
         val item = DetectedMediaItem(
@@ -1139,23 +1392,7 @@ class SmartBrowserStateHolder(appContext: Context) {
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val u = o.optString("url")
-            val ref = o.optString("ref", "")
             if (u.startsWith("http")) {
-                val directCookie = runCatching { CookieManager.getInstance().getCookie(u).orEmpty() }.getOrDefault("")
-                val resolvedCookie = if (directCookie.isNotBlank()) directCookie else runCatching {
-                    val urlHost = Uri.parse(u).host.orEmpty().lowercase()
-                    val refHost = Uri.parse(ref).host.orEmpty().lowercase()
-                    if (ref.startsWith("http") && urlHost.isNotBlank() && refHost.isNotBlank() &&
-                        (urlHost == refHost || urlHost.endsWith(".$refHost") || refHost.endsWith(".$urlHost") ||
-                            (urlHost.contains("google") && refHost.contains("google")) ||
-                            (urlHost.contains("fbcdn") && refHost.contains("facebook")) ||
-                            (urlHost.contains("cdninstagram") && refHost.contains("instagram")) ||
-                            (urlHost.contains("tiktok") && refHost.contains("tiktok")) ||
-                            (urlHost.contains("twimg") && (refHost.contains("x.com") || refHost.contains("twitter"))))
-                    ) {
-                        CookieManager.getInstance().getCookie(ref).orEmpty()
-                    } else ""
-                }.getOrDefault("")
                 out.add(
                     DetectedMediaItem(
                         url = u,
@@ -1163,8 +1400,8 @@ class SmartBrowserStateHolder(appContext: Context) {
                         mimeType = o.optString("mime", "video/mp4"),
                         ext = o.optString("ext", "mp4"),
                         sizeBytes = o.optLong("size", 0L),
-                        referer = ref,
-                        cookies = resolvedCookie,
+                        referer = o.optString("ref", ""),
+                        cookies = runCatching { CookieManager.getInstance().getCookie(u).orEmpty() }.getOrDefault(""),
                         isAudio = o.optBoolean("audio", false)
                     )
                 )
@@ -1881,6 +2118,34 @@ fun SmartBrowserScreen(
                         modifier = Modifier.fillMaxSize()
                     )
                 }
+                if (controller.activeDirectImageUrl.isNotBlank() && controller.pageError == null) {
+                    Surface(
+                        shape = RoundedCornerShape(28.dp),
+                        color = Color(0xEB0F172A),
+                        border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.6f)),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 14.dp, start = 14.dp, end = 14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { controller.openHighResImageSheet(controller.activeDirectImageUrl) },
+                                colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.HighQuality, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("تحميل الصورة بأعلى دقة", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
                 val errPair = controller.pageError
                 if (errPair != null) {
                     Box(
@@ -1983,26 +2248,6 @@ fun SmartBrowserScreen(
                                         Text("وكيل مخصص", fontSize = 11.5.sp, color = StatusGreen, maxLines = 1)
                                     }
                                 }
-                                if (controller.smartBypassEnabled) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (controller.smartBypassEnabled) controller.toggleSmartBypass()
-                                            controller.reload()
-                                        },
-                                        shape = RoundedCornerShape(10.dp),
-                                        border = BorderStroke(1.dp, Color(0xFFFFB74D).copy(alpha = 0.65f)),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.fillMaxWidth().height(38.dp)
-                                    ) {
-                                        Text(
-                                            "تصفح مباشر (بدون عبور ذكي)",
-                                            fontSize = 11.5.sp,
-                                            color = Color(0xFFFFB74D),
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
@@ -2100,6 +2345,107 @@ fun SmartBrowserScreen(
             confirmButton = {
                 TextButton(onClick = { controller.showTabsSheet = false }) {
                     Text("إغلاق", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    // Long-Press / Direct High-Res Image Action Dialog
+    controller.longPressedImage?.let { imgItem ->
+        AlertDialog(
+            onDismissRequest = { controller.longPressedImage = null },
+            containerColor = CardDark,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.HighQuality, contentDescription = null, tint = BrandBlue)
+                    Text("حفظ الصورة بأعلى دقة", style = MaterialTheme.typography.titleMedium)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = imgItem.title,
+                        color = TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (controller.resolvingImage) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = BrandBlue)
+                            Text("جارٍ البحث عن النسخة الأصلية بأعلى دقة...", color = TextSecondary, fontSize = 11.5.sp)
+                        }
+                    } else {
+                        val sizePart = if (imgItem.sizeBytes > 0L) "الحجم الأصلي: ${ArabicText.formatBytes(imgItem.sizeBytes)}" else "جاهزة للتحميل المباشر"
+                        Text(
+                            text = if (controller.longPressedImageUpgraded) "✨ تم استخراج النسخة الأصلية غير المصغّرة • $sizePart" else sizePart,
+                            color = if (controller.longPressedImageUpgraded) StatusGreen else TextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            controller.longPressedImage = null
+                            onTransferDetected(imgItem, "phone")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusGreen),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("تحميل بأعلى دقة للهاتف", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                controller.longPressedImage = null
+                                onTransferDetected(imgItem, "drive")
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("درايف", fontSize = 12.sp, color = TextPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                controller.longPressedImage = null
+                                onTransferDetected(imgItem, "telegram")
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.Send, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("تليجرام", fontSize = 12.sp, color = TextPrimary)
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = {
+                                controller.longPressedImage = null
+                                controller.openNewTab(imgItem.url)
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("فتح بتبويب مستقل", fontSize = 11.5.sp, color = BrandBlue) }
+                        TextButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("Image URL", imgItem.url))
+                                controller.longPressedImage = null
+                                onStatusMessage("تم نسخ رابط الصورة بأعلى دقة.")
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("نسخ الرابط الأصلي", fontSize = 11.5.sp, color = TextSecondary) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { controller.longPressedImage = null }) {
+                    Text("إغلاق", color = TextMuted)
                 }
             }
         )
