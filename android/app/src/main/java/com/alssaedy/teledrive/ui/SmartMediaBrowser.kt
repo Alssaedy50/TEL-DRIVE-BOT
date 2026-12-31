@@ -1414,7 +1414,8 @@ fun SmartBrowserScreen(
     onTransferDetected: (DetectedMediaItem, String) -> Unit,
     onBlobFileSaved: (savedUri: String, fileName: String, mimeType: String, sizeBytes: Long, destination: String) -> Unit,
     onStatusMessage: (String) -> Unit,
-    onSendPageToCloud: (String) -> Unit = {}
+    onSendPageToCloud: (String) -> Unit = {},
+    onSendImageToStudio: (imageUrl: String, referer: String, cookies: String, title: String) -> Unit = { _, _, _, _ -> }
 ) {
     val ctx = LocalContext.current
 
@@ -2106,6 +2107,20 @@ fun SmartBrowserScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text("تحميل HQ", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    val imgUrl = controller.activeDirectImageUrl
+                                    val ck = runCatching { CookieManager.getInstance().getCookie(imgUrl).orEmpty() }.getOrDefault("")
+                                    onSendImageToStudio(imgUrl, controller.currentUrl, ck, controller.currentTitle.ifBlank { "صورة" })
+                                },
+                                shape = RoundedCornerShape(20.dp),
+                                border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.65f)),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Description, contentDescription = null, tint = Color(0xFF34D399), modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("استوديو", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF34D399))
+                            }
                         }
                     }
                 }
@@ -2385,6 +2400,19 @@ fun SmartBrowserScreen(
                             Icon(Icons.Rounded.Send, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("تليجرام", fontSize = 12.sp, color = TextPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                controller.longPressedImage = null
+                                onSendImageToStudio(imgItem.url, imgItem.referer, imgItem.cookies, imgItem.title)
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.6f))
+                        ) {
+                            Icon(Icons.Rounded.Description, contentDescription = null, tint = Color(0xFF34D399), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("استوديو", fontSize = 12.sp, color = Color(0xFF34D399))
                         }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -36,6 +36,7 @@ import com.alssaedy.teledrive.studio.DocumentStudioEngine
 import com.alssaedy.teledrive.studio.DocumentStudioScreen
 import com.alssaedy.teledrive.studio.DocumentViewerDialog
 import com.alssaedy.teledrive.study.StudyAssistantDialog
+import com.alssaedy.teledrive.study.StudyAssistantViewModel
 import com.alssaedy.teledrive.ui.*
 import com.alssaedy.teledrive.ui.theme.AccentPillBg
 import com.alssaedy.teledrive.ui.theme.BrandBlue
@@ -55,6 +56,7 @@ import kotlinx.coroutines.tasks.await
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
+    private val studyViewModel: StudyAssistantViewModel by viewModels()
     private val sharedStudioImages = mutableStateOf<List<Uri>>(emptyList())
     private val openStudioRequested = mutableStateOf(false)
     private val openStudyRequested = mutableStateOf(false)
@@ -74,6 +76,7 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                 TeleDriveTheme {
                     val state by viewModel.state.collectAsState()
+                    val studyState by studyViewModel.state.collectAsState()
                     val context = LocalContext.current
                     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -108,6 +111,13 @@ class MainActivity : ComponentActivity() {
                         state.messageAr?.let {
                             snackbarHostState.showSnackbar(it)
                             viewModel.clearMessage()
+                        }
+                    }
+
+                    LaunchedEffect(studyState.messageAr) {
+                        studyState.messageAr?.let {
+                            snackbarHostState.showSnackbar(it)
+                            studyViewModel.clearMessage()
                         }
                     }
 
@@ -213,6 +223,12 @@ class MainActivity : ComponentActivity() {
                                             viewModel.setInputUrl(pageUrl)
                                             activeTab = 0
                                             viewModel.inspectUrl(false)
+                                        },
+                                        onSendImageToStudio = { imgUrl, ref, ck, title ->
+                                            viewModel.downloadBrowserImageToStudio(imgUrl, ref, ck, title) { uri ->
+                                                sharedStudioImages.value = sharedStudioImages.value + uri
+                                                activeTab = 5
+                                            }
                                         }
                                     )
                                     2 -> JobsScreen(
@@ -288,31 +304,32 @@ class MainActivity : ComponentActivity() {
                         }
                         if (openStudyRequested.value && state.profile.isAdmin) {
                             StudyAssistantDialog(
-                                state = state,
+                                state = studyState,
                                 onDismiss = { openStudyRequested.value = false },
-                                onRefresh = viewModel::refreshStudyAssistant,
-                                onSyncEvents = viewModel::syncStudyEventsNow,
-                                onAddEvent = viewModel::addStudyEvent,
-                                onAnalyzeDirect = viewModel::analyzeStudyDirect,
-                                onDeleteEvent = viewModel::deleteStudyEvent,
-                                onSaveAlarmSettings = viewModel::saveStudyAlarmSettings,
-                                onTestAlarm = viewModel::sendStudyTestAlarm,
-                                onSaveKeys = viewModel::saveStudyKeys,
-                                onDeleteKey = viewModel::deleteStudyKey,
-                                onClearCooldown = viewModel::clearStudyCooldown,
-                                onSendTgCode = viewModel::sendStudyTgCode,
-                                onVerifyTgCode = viewModel::verifyStudyTgCode,
-                                onLogoutTg = viewModel::logoutStudyTg,
-                                onRefreshChannels = viewModel::refreshStudyChannels,
-                                onSaveChannels = viewModel::saveStudyChannels,
-                                onSaveForwardConfig = viewModel::saveStudyForwardConfig,
-                                onResetForwardDedup = viewModel::resetStudyForwardDedup,
-                                onRunForwardNow = viewModel::runStudyForwardNow,
-                                onTestForwardFilter = viewModel::testStudyForwardFilter,
-                                onApproveForwardLog = viewModel::approveStudyForwardLog,
-                                onDismissForwardLog = viewModel::dismissStudyForwardLog,
-                                onClearForwardLogs = viewModel::clearStudyForwardLogs,
-                                onCancelPendingTasks = viewModel::cancelPendingStudyTasks
+                                onRefresh = studyViewModel::refreshStudyAssistant,
+                                onRunHealthCheck = studyViewModel::runHealthCheck,
+                                onSyncEvents = studyViewModel::syncStudyEventsNow,
+                                onAddEvent = studyViewModel::addStudyEvent,
+                                onAnalyzeDirect = studyViewModel::analyzeStudyDirect,
+                                onDeleteEvent = studyViewModel::deleteStudyEvent,
+                                onSaveAlarmSettings = studyViewModel::saveStudyAlarmSettings,
+                                onTestAlarm = studyViewModel::sendStudyTestAlarm,
+                                onSaveKeys = studyViewModel::saveStudyKeys,
+                                onDeleteKey = studyViewModel::deleteStudyKey,
+                                onClearCooldown = studyViewModel::clearStudyCooldown,
+                                onSendTgCode = studyViewModel::sendStudyTgCode,
+                                onVerifyTgCode = studyViewModel::verifyStudyTgCode,
+                                onLogoutTg = studyViewModel::logoutStudyTg,
+                                onRefreshChannels = studyViewModel::refreshStudyChannels,
+                                onSaveChannels = studyViewModel::saveStudyChannels,
+                                onSaveForwardConfig = studyViewModel::saveStudyForwardConfig,
+                                onResetForwardDedup = studyViewModel::resetStudyForwardDedup,
+                                onRunForwardNow = studyViewModel::runStudyForwardNow,
+                                onTestForwardFilter = studyViewModel::testStudyForwardFilter,
+                                onApproveForwardLog = studyViewModel::approveStudyForwardLog,
+                                onDismissForwardLog = studyViewModel::dismissStudyForwardLog,
+                                onClearForwardLogs = studyViewModel::clearStudyForwardLogs,
+                                onCancelPendingTasks = studyViewModel::cancelPendingStudyTasks
                             )
                         }
                         activePdfViewer?.let { (pdfUri, pdfTitle) ->

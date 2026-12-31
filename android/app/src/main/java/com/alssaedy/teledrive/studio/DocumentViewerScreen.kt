@@ -21,6 +21,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -68,6 +71,38 @@ fun DocumentViewerDialog(
     var extractedText by remember { mutableStateOf<String?>(null) }
     var extracting by remember { mutableStateOf(false) }
     var showToolsMenu by remember { mutableStateOf(false) }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var isSearching by remember { mutableStateOf(false) }
+    var searchMatches by remember(pdfUri) { mutableStateOf<List<DocumentStudioEngine.PdfSearchMatch>>(emptyList()) }
+    var activeMatchIdx by remember(pdfUri) { mutableIntStateOf(0) }
+    var hasSearched by remember(pdfUri) { mutableStateOf(false) }
+
+    val jumpToPage: (Int) -> Unit = { target ->
+        val clamped = target.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+        currentPage = clamped
+        if (isContinuousScroll) {
+            scope.launch { continuousListState.scrollToItem(clamped) }
+        }
+    }
+
+    val executeSearch: () -> Unit = {
+        val q = searchQuery.trim()
+        if (q.isNotEmpty() && !isSearching) {
+            isSearching = true
+            hasSearched = true
+            scope.launch {
+                val res = runCatching { DocumentStudioEngine.searchPdfPages(context, pdfUri, q) }
+                    .getOrDefault(emptyList())
+                searchMatches = res
+                activeMatchIdx = 0
+                isSearching = false
+                if (res.isNotEmpty()) {
+                    jumpToPage(res[0].pageIndex)
+                }
+            }
+        }
+    }
 
     LaunchedEffect(pdfUri) {
         val count = withContext(Dispatchers.IO) {
@@ -173,6 +208,19 @@ fun DocumentViewerDialog(
                         maxLines = 1
                     )
                 }
+                IconButton(onClick = {
+                    showSearchBar = !showSearchBar
+                    if (!showSearchBar) {
+                        searchMatches = emptyList()
+                        hasSearched = false
+                    }
+                }) {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = "بحث في المستند",
+                        tint = if (showSearchBar) BrandBlue else TextSecondary
+                    )
+                }
                 IconButton(onClick = { isContinuousScroll = !isContinuousScroll }) {
                     Icon(
                         if (isContinuousScroll) Icons.Rounded.ViewCarousel else Icons.Rounded.ViewDay,
@@ -250,6 +298,96 @@ fun DocumentViewerDialog(
                                 }.onFailure { onMessage("تعذّر مشاركة الملف.") }
                             }
                         )
+                    }
+                }
+            }
+
+            if (showSearchBar) {
+                Surface(color = Color(0xFF111C31)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("بحث في النص...", color = TextMuted, fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                                textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 13.sp),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { executeSearch() }),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = BrandBlue,
+                                    unfocusedBorderColor = CardBorder,
+                                    focusedContainerColor = Color(0xFF0B1220),
+                                    unfocusedContainerColor = Color(0xFF0B1220)
+                                )
+                            )
+                            if (isSearching) {
+                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = BrandBlue)
+                            } else {
+                                IconButton(
+                                    onClick = { executeSearch() },
+                                    enabled = searchQuery.isNotBlank(),
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Search, contentDescription = "ابحث", tint = BrandBlue)
+                                }
+                            }
+                            if (searchMatches.isNotEmpty()) {
+                                Text(
+                                    text = "${activeMatchIdx + 1}/${searchMatches.size}",
+                                    color = Color(0xFF34D399),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                IconButton(
+                                    onClick = {
+                                        activeMatchIdx = (activeMatchIdx - 1 + searchMatches.size) % searchMatches.size
+                                        jumpToPage(searchMatches[activeMatchIdx].pageIndex)
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "السابق", tint = Color.White)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        activeMatchIdx = (activeMatchIdx + 1) % searchMatches.size
+                                        jumpToPage(searchMatches[activeMatchIdx].pageIndex)
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "التالي", tint = Color.White)
+                                }
+                            } else if (hasSearched && !isSearching) {
+                                Text("0", color = StatusAmber, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (searchMatches.isNotEmpty() && activeMatchIdx in searchMatches.indices) {
+                            val m = searchMatches[activeMatchIdx]
+                            Text(
+                                text = "ص ${m.pageIndex + 1} (${m.matchCount}): ...${m.snippet}...",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else if (hasSearched && !isSearching && searchMatches.isEmpty()) {
+                            Text(
+                                text = "لا توجد نتائج مطابقة (أو المستند مصوّر بدون طبقة نص).",
+                                color = TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }

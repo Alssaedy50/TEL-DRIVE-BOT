@@ -31,16 +31,16 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.alssaedy.teledrive.ui.MainUiState
 import com.alssaedy.teledrive.ui.RefinedCard
 import com.alssaedy.teledrive.ui.theme.*
 import kotlin.math.roundToInt
 
 @Composable
 fun StudyAssistantDialog(
-    state: MainUiState,
+    state: StudyAssistantUiState,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
+    onRunHealthCheck: () -> Unit,
     onSyncEvents: () -> Unit,
     onAddEvent: (
         eventType: String,
@@ -84,30 +84,84 @@ fun StudyAssistantDialog(
     var showIsolationInfo by remember { mutableStateOf(false) }
 
     if (showIsolationInfo) {
+        val h = state.studyHealth
         val medTarget = state.studyForwardConfig.target.trim().ifBlank { "غير محدد" }
+        val activeAiLabel = when {
+            h.aiProvider.isNotBlank() && h.aiModel.isNotBlank() -> "${h.aiProvider} (${h.aiModel})"
+            h.aiProvider.isNotBlank() -> h.aiProvider
+            h.hasGemini -> "Gemini"
+            h.hasGroq -> "Groq"
+            h.hasOpenrouter -> "OpenRouter"
+            else -> "غير مضبوط"
+        }
+        val gwLabel = when (state.gatewayReachable) {
+            true -> "متصل" + (state.gatewayLatencyMs?.let { " • ${it} ms" } ?: "")
+            false -> "غير متصل"
+            null -> "بانتظار الفحص"
+        }
+        val gwColor = when (state.gatewayReachable) {
+            true -> StatusGreen
+            false -> StatusRed
+            null -> StatusAmber
+        }
         AlertDialog(
             onDismissRequest = { showIsolationInfo = false },
             containerColor = CardDark,
             title = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = StatusGreen, modifier = Modifier.size(20.dp))
-                    Text("حالة العزل والربط", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = StatusGreen, modifier = Modifier.size(20.dp))
+                        Text("صحة النظام والذكاء", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
+                    if (state.healthChecking) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = BrandBlue)
+                    } else {
+                        TextButton(onClick = onRunHealthCheck, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                            Text("فحص الآن", color = BrandBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("بوت النقل (محمي): @${state.studyHealth.transferBotUsername}", color = StatusGreen, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    Text("وجهة MEDBOT: $medTarget", color = BrandBlue, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("البوابة السحابية: $gwLabel", color = gwColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("مزوّد الذكاء النشط: $activeAiLabel", color = if (h.hasAi) BrandBlue else StatusAmber, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Gemini" to h.hasGemini, "Groq" to h.hasGroq, "OpenRouter" to h.hasOpenrouter).forEach { (name, ok) ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (ok) StatusGreen.copy(alpha = 0.16f) else CardElevated,
+                                border = BorderStroke(1.dp, if (ok) StatusGreen.copy(alpha = 0.5f) else CardBorder)
+                            ) {
+                                Text(
+                                    text = if (ok) "$name ✓" else "$name ✗",
+                                    color = if (ok) StatusGreen else TextMuted,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text("بوت النقل (محمي): @${h.transferBotUsername}", color = StatusGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("وجهة MEDBOT: $medTarget", color = TextSecondary, fontSize = 12.sp)
                     Text(
-                        if (state.studyHealth.telegramAuthorized) "تليجرام الشخصي: متصل" else "تليجرام الشخصي: غير متصل",
-                        color = if (state.studyHealth.telegramAuthorized) StatusGreen else TextMuted,
+                        if (h.telegramAuthorized) "تليجرام الشخصي: متصل (${h.monitoredCount} قناة)" else "تليجرام الشخصي: غير متصل",
+                        color = if (h.telegramAuthorized) StatusGreen else TextMuted,
                         fontSize = 12.sp
                     )
+                    if (h.floodWaitSeconds > 0) {
+                        Text("تهدئة تليجرام نشطة: ${h.floodWaitSeconds} ثانية", color = StatusAmber, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showIsolationInfo = false }) {
-                    Text("حسناً", color = BrandBlue, fontWeight = FontWeight.Bold)
+                    Text("إغلاق", color = BrandBlue, fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -142,6 +196,30 @@ fun StudyAssistantDialog(
                                     .clip(CircleShape)
                                     .background(if (state.studyHealth.telegramAuthorized) StatusGreen else StatusAmber)
                             )
+                            val aiBadge = when {
+                                state.studyHealth.aiProvider.isNotBlank() -> state.studyHealth.aiProvider.take(10)
+                                state.studyHealth.hasGemini -> "Gemini"
+                                state.studyHealth.hasGroq -> "Groq"
+                                state.studyHealth.hasOpenrouter -> "OpenRouter"
+                                else -> null
+                            }
+                            if (aiBadge != null) {
+                                Spacer(Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = BrandBlue.copy(alpha = 0.16f),
+                                    modifier = Modifier.clickable { showIsolationInfo = true }
+                                ) {
+                                    Text(
+                                        text = aiBadge,
+                                        color = BrandBlue,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { showIsolationInfo = true }, modifier = Modifier.size(36.dp)) {
@@ -235,7 +313,7 @@ private fun SubTabPill(label: String, selected: Boolean, modifier: Modifier = Mo
 
 @Composable
 private fun StudyScheduleTab(
-    state: MainUiState,
+    state: StudyAssistantUiState,
     onSyncEvents: () -> Unit,
     onAddEvent: (String, String, String, String?, String?, String?, String?, String, Boolean) -> Unit,
     onAnalyzeDirect: (String, String, Uri?) -> Unit,
@@ -554,7 +632,7 @@ private fun StudyScheduleTab(
 
 @Composable
 private fun MedbotBridgeTab(
-    state: MainUiState,
+    state: StudyAssistantUiState,
     onSaveConfig: (StudyForwardConfig) -> Unit,
     onResetDedup: () -> Unit,
     onRunForward: (Boolean) -> Unit,
@@ -887,7 +965,7 @@ private fun MedbotBridgeTab(
 
 @Composable
 private fun StudySetupTab(
-    state: MainUiState,
+    state: StudyAssistantUiState,
     onSaveKeys: (Int?, String, String, String, String) -> Unit,
     onDeleteKey: (String, String) -> Unit,
     onClearCooldown: () -> Unit,

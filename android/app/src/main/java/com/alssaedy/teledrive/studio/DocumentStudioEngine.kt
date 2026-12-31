@@ -402,6 +402,62 @@ object DocumentStudioEngine {
         }
     }
 
+
+    data class PdfSearchMatch(
+        val pageIndex: Int,
+        val matchCount: Int,
+        val snippet: String
+    )
+
+    private fun normalizeSearchText(input: String): String =
+        input.lowercase()
+            .replace('أ', 'ا')
+            .replace('إ', 'ا')
+            .replace('آ', 'ا')
+            .replace('ى', 'ي')
+            .replace('ة', 'ه')
+
+    suspend fun searchPdfPages(context: Context, pdfUri: Uri, query: String): List<PdfSearchMatch> = withContext(Dispatchers.IO) {
+        val normQuery = normalizeSearchText(query.trim())
+        if (normQuery.isEmpty()) return@withContext emptyList()
+        val tmp = File(context.cacheDir, "txt_search_${System.nanoTime()}.pdf")
+        try {
+            context.contentResolver.openInputStream(pdfUri)?.use { ins ->
+                FileOutputStream(tmp).use { ins.copyTo(it, 64 * 1024) }
+            } ?: return@withContext emptyList()
+            PDDocument.load(tmp, MemoryUsageSetting.setupMixed(16L * 1024L * 1024L)).use { doc ->
+                val total = doc.numberOfPages
+                val results = ArrayList<PdfSearchMatch>()
+                val stripper = PDFTextStripper()
+                for (p in 1..total) {
+                    stripper.startPage = p
+                    stripper.endPage = p
+                    val raw = runCatching { stripper.getText(doc).orEmpty() }.getOrDefault("")
+                    if (raw.isBlank()) continue
+                    val norm = normalizeSearchText(raw)
+                    var count = 0
+                    var idx = norm.indexOf(normQuery)
+                    val firstIdx = idx
+                    while (idx >= 0) {
+                        count++
+                        idx = norm.indexOf(normQuery, idx + normQuery.length)
+                    }
+                    if (count > 0 && firstIdx >= 0) {
+                        val start = (firstIdx - 24).coerceAtLeast(0)
+                        val end = (firstIdx + normQuery.length + 42).coerceAtMost(raw.length)
+                        val snippet = raw.substring(start, end)
+                            .replace(Regex("\s+"), " ")
+                            .trim()
+                        results.add(PdfSearchMatch(pageIndex = p - 1, matchCount = count, snippet = snippet))
+                    }
+                }
+                results
+            }
+        } finally {
+            tmp.delete()
+        }
+    }
+
     fun getPdfPageCount(context: Context, pdfUri: Uri): Int = runCatching {
         context.contentResolver.openFileDescriptor(pdfUri, "r")?.use { pfd ->
             PdfRenderer(pfd).use { it.pageCount }
