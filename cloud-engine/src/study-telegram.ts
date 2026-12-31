@@ -490,7 +490,7 @@ class StudyTelegramService {
     const cleaned = targetRaw.trim();
     if (!cleaned) throw new Error('يرجى تحديد وجهة التحويل (@username أو معرف القناة/القروب).');
     this.assertNotTransferBot(cleaned);
-    const entity = /^-?\d+$/.test(cleaned)
+    const entity: any = /^-?\d+$/.test(cleaned)
       ? await client.getEntity(Number(cleaned))
       : await client.getEntity(cleaned);
     if (entity?.username) this.assertNotTransferBot(String(entity.username));
