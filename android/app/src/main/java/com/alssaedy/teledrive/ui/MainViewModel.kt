@@ -1648,10 +1648,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 val sz = a.optLong("size", 0L)
                                 when {
                                     name.endsWith(".apk", ignoreCase = true) -> {
-                                        apkUrl = dlUrl; apkName = name; apkSize = sz
+                                        if (apkUrl.isBlank() || name.startsWith("Iktifa", ignoreCase = true)) {
+                                            apkUrl = dlUrl; apkName = name; apkSize = sz
+                                        }
                                     }
                                     name.endsWith(".zip", ignoreCase = true) -> {
-                                        zipUrl = dlUrl; zipName = name; zipSize = sz
+                                        if (zipUrl.isBlank() || name.startsWith("Iktifa", ignoreCase = true)) {
+                                            zipUrl = dlUrl; zipName = name; zipSize = sz
+                                        }
                                     }
                                 }
                             }

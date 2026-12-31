@@ -1,6 +1,14 @@
 package com.alssaedy.teledrive.studio
 
 import android.content.Context
+import android.content.ContentValues
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
+import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ColorMatrix
@@ -515,4 +523,173 @@ object DocumentStudioEngine {
         src.recycle()
         return out
     }
+
+    enum class PdfCompressLevel(val labelAr: String, val maxWidthPx: Int, val jpegQuality: Int) {
+        LIGHT("خفيف", 1800, 82),
+        BALANCED("متوازن", 1350, 65),
+        MAXIMUM("أقصى ضغط", 1000, 45)
+    }
+
+    suspend fun compressPdf(
+        context: Context,
+        pdfUri: Uri,
+        level: PdfCompressLevel,
+        outFile: File,
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): File = withContext(Dispatchers.IO) {
+        context.contentResolver.openFileDescriptor(pdfUri, "r")?.use { pfd ->
+            PdfRenderer(pfd).use { renderer ->
+                val total = renderer.pageCount
+                if (total <= 0) error("لا توجد صفحات صالحة في المستند.")
+                PDDocument().use { outDoc ->
+                    for (i in 0 until total) {
+                        onProgress(i + 1, total)
+                        renderer.openPage(i).use { page ->
+                            val ptW = page.width.toFloat().coerceAtLeast(1f)
+                            val ptH = page.height.toFloat().coerceAtLeast(1f)
+                            val scale = level.maxWidthPx.toFloat() / ptW
+                            val bmpW = (ptW * scale).toInt().coerceIn(300, level.maxWidthPx)
+                            val bmpH = (ptH * scale).toInt().coerceIn(300, (level.maxWidthPx * 2.2f).toInt())
+                            val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                            try {
+                                bmp.eraseColor(android.graphics.Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                                val baos = ByteArrayOutputStream()
+                                bmp.compress(Bitmap.CompressFormat.JPEG, level.jpegQuality, baos)
+                                val pdPage = PDPage(PDRectangle(ptW, ptH))
+                                outDoc.addPage(pdPage)
+                                val pdImg = JPEGFactory.createFromStream(outDoc, ByteArrayInputStream(baos.toByteArray()))
+                                PDPageContentStream(outDoc, pdPage).use { cs ->
+                                    cs.drawImage(pdImg, 0f, 0f, ptW, ptH)
+                                }
+                            } finally {
+                                bmp.recycle()
+                            }
+                        }
+                    }
+                    outDoc.save(outFile)
+                }
+            }
+        } ?: error("تعذّر فتح ملف PDF للقراءة.")
+        outFile
+    }
+
+    suspend fun protectPdf(
+        context: Context,
+        pdfUri: Uri,
+        password: String,
+        outFile: File
+    ): File = withContext(Dispatchers.IO) {
+        val pwd = password.trim()
+        if (pwd.isEmpty()) error("أدخل كلمة مرور أولاً.")
+        val tmp = File(context.cacheDir, "lock_src_${System.nanoTime()}.pdf")
+        try {
+            context.contentResolver.openInputStream(pdfUri)?.use { ins ->
+                FileOutputStream(tmp).use { ins.copyTo(it, 64 * 1024) }
+            } ?: error("تعذّر قراءة ملف PDF.")
+            PDDocument.load(tmp, MemoryUsageSetting.setupMixed(16L * 1024L * 1024L)).use { doc ->
+                val ap = AccessPermission()
+                val spp = StandardProtectionPolicy(pwd, pwd, ap)
+                spp.encryptionKeyLength = 128
+                spp.permissions = ap
+                doc.protect(spp)
+                doc.save(outFile)
+            }
+            outFile
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    suspend fun unlockPdf(
+        context: Context,
+        pdfUri: Uri,
+        password: String,
+        outFile: File
+    ): File = withContext(Dispatchers.IO) {
+        val pwd = password.trim()
+        val tmp = File(context.cacheDir, "unlock_src_${System.nanoTime()}.pdf")
+        try {
+            context.contentResolver.openInputStream(pdfUri)?.use { ins ->
+                FileOutputStream(tmp).use { ins.copyTo(it, 64 * 1024) }
+            } ?: error("تعذّر قراءة ملف PDF.")
+            PDDocument.load(tmp, pwd, MemoryUsageSetting.setupMixed(16L * 1024L * 1024L)).use { doc ->
+                doc.isAllSecurityToBeRemoved = true
+                doc.save(outFile)
+            }
+            outFile
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    suspend fun exportPdfPagesToImages(
+        context: Context,
+        pdfUri: Uri,
+        docBaseName: String,
+        pageIndices: List<Int>,
+        asPng: Boolean,
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): Int = withContext(Dispatchers.IO) {
+        val cleanBase = docBaseName.removeSuffix(".pdf")
+            .replace(Regex("[^a-zA-Z0-9_\\-\\u0600-\\u06FF]+"), "_")
+            .take(28)
+            .ifBlank { "Iktifa_Page" }
+        var exported = 0
+        context.contentResolver.openFileDescriptor(pdfUri, "r")?.use { pfd ->
+            PdfRenderer(pfd).use { renderer ->
+                val total = renderer.pageCount
+                val targets = if (pageIndices.isEmpty()) (0 until total).toList() else pageIndices.filter { it in 0 until total }
+                if (targets.isEmpty()) error("لا توجد صفحات محددة للتصدير.")
+                val ext = if (asPng) "png" else "jpg"
+                val mime = if (asPng) "image/png" else "image/jpeg"
+                val fmt = if (asPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                val quality = if (asPng) 100 else 92
+
+                targets.forEachIndexed { idx, pIdx ->
+                    onProgress(idx + 1, targets.size)
+                    renderer.openPage(pIdx).use { page ->
+                        val scale = 1600f / page.width.coerceAtLeast(1)
+                        val bmpW = (page.width * scale).toInt().coerceIn(400, 2200)
+                        val bmpH = (page.height * scale).toInt().coerceIn(400, 3200)
+                        val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                        try {
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                            val fileName = "${cleanBase}_p${pIdx + 1}_${System.currentTimeMillis() % 10000}.$ext"
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                val cv = ContentValues().apply {
+                                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                                    put(MediaStore.Images.Media.MIME_TYPE, mime)
+                                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/IktifaExports")
+                                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                                }
+                                val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
+                                if (uri != null) {
+                                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                                        bmp.compress(fmt, quality, out)
+                                    }
+                                    cv.clear()
+                                    cv.put(MediaStore.Images.Media.IS_PENDING, 0)
+                                    context.contentResolver.update(uri, cv, null, null)
+                                    exported++
+                                }
+                            } else {
+                                val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "IktifaExports")
+                                if (!dir.exists()) dir.mkdirs()
+                                FileOutputStream(File(dir, fileName)).use { out ->
+                                    bmp.compress(fmt, quality, out)
+                                }
+                                exported++
+                            }
+                        } finally {
+                            bmp.recycle()
+                        }
+                    }
+                }
+            }
+        } ?: error("تعذّر فتح ملف PDF للتصدير.")
+        exported
+    }
+
 }

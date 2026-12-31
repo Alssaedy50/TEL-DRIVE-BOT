@@ -17,8 +17,8 @@ android {
         applicationId = "com.alssaedy.teledrive"
         minSdk = 26
         targetSdk = 35
-        versionCode = 52
-        versionName = "1.5.1"
+        versionCode = 53
+        versionName = "1.6.0"
 
         // Can also be updated live from inside the app Settings -> Server URL
         buildConfigField("String", "API_BASE_URL", "\"https://tel-drive-botapp.vercel.app\"")

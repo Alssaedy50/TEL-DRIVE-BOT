@@ -31,6 +31,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -236,7 +239,7 @@ fun DocumentStudioScreen(
                 0 to "صور لـ PDF",
                 1 to "دمج PDF",
                 2 to "تحرير/تقسيم",
-                3 to "العارض"
+                3 to "المكتبة"
             )
             tabs.forEach { (idx, label) ->
                 val sel = subTab == idx
@@ -568,6 +571,186 @@ fun DocumentStudioScreen(
 
             // TAB 2: Edit / Split / Rotate PDF
             2 -> {
+                var showCompressDialog by remember { mutableStateOf(false) }
+                var compressLevel by remember { mutableStateOf(DocumentStudioEngine.PdfCompressLevel.BALANCED) }
+                var showProtectDialog by remember { mutableStateOf(false) }
+                var protectUnlockMode by remember { mutableStateOf(false) }
+                var pdfPassword by remember { mutableStateOf("") }
+                var showExportImgDialog by remember { mutableStateOf(false) }
+                var exportAsPng by remember { mutableStateOf(false) }
+
+                if (showCompressDialog && editPdfUri != null) {
+                    AlertDialog(
+                        onDismissRequest = { showCompressDialog = false },
+                        containerColor = CardDark,
+                        title = { Text("ضغط حجم PDF", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("اختر مستوى الضغط المناسب:", color = TextSecondary, fontSize = 12.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    DocumentStudioEngine.PdfCompressLevel.entries.forEach { lvl ->
+                                        FilterChip(
+                                            selected = compressLevel == lvl,
+                                            onClick = { compressLevel = lvl },
+                                            label = { Text(lvl.labelAr, fontSize = 11.sp) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = !isProcessing,
+                                onClick = {
+                                    showCompressDialog = false
+                                    isProcessing = true
+                                    progressLabel = "جارٍ ضغط المستند..."
+                                    scope.launch {
+                                        runCatching {
+                                            val origSize = DocumentStudioEngine.queryFileMeta(context, editPdfUri!!).second
+                                            val base = editPdfName.removeSuffix(".pdf") + "_compressed"
+                                            val out = getOutputFile(base, "pdf")
+                                            DocumentStudioEngine.compressPdf(context, editPdfUri!!, compressLevel, out) { c, t ->
+                                                progressLabel = "ضغط صفحة $c من $t..."
+                                            }
+                                            out to origSize
+                                        }.onSuccess { (file, origSize) ->
+                                            lastOutputFile = file
+                                            val pct = if (origSize > 0L) ((1.0 - file.length().toDouble() / origSize) * 100).toInt().coerceIn(0, 99) else 0
+                                            onMessage("تم الضغط إلى ${ArabicText.formatBytes(file.length())} (توفير ~$pct%) ✓")
+                                        }.onFailure { e ->
+                                            onMessage("تعذّر الضغط: ${e.localizedMessage ?: "خطأ"}")
+                                        }
+                                        isProcessing = false
+                                    }
+                                }
+                            ) { Text("ضغط الآن", color = Color(0xFF34D399), fontWeight = FontWeight.Bold) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showCompressDialog = false }) { Text("إلغاء", color = TextMuted) }
+                        }
+                    )
+                }
+
+                if (showProtectDialog && editPdfUri != null) {
+                    AlertDialog(
+                        onDismissRequest = { showProtectDialog = false },
+                        containerColor = CardDark,
+                        title = { Text("حماية وفك قفل PDF", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    FilterChip(
+                                        selected = !protectUnlockMode,
+                                        onClick = { protectUnlockMode = false },
+                                        label = { Text("قفل بكلمة سر", fontSize = 11.5.sp) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    FilterChip(
+                                        selected = protectUnlockMode,
+                                        onClick = { protectUnlockMode = true },
+                                        label = { Text("فك القفل", fontSize = 11.5.sp) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    OutlinedTextField(
+                                        value = pdfPassword,
+                                        onValueChange = { pdfPassword = it },
+                                        label = { Text(if (protectUnlockMode) "كلمة المرور الحالية" else "كلمة المرور الجديدة", fontSize = 11.5.sp) },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 13.sp)
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = !isProcessing && pdfPassword.isNotBlank(),
+                                onClick = {
+                                    val pwd = pdfPassword
+                                    val isUnlock = protectUnlockMode
+                                    showProtectDialog = false
+                                    pdfPassword = ""
+                                    isProcessing = true
+                                    progressLabel = if (isUnlock) "جارٍ فك قفل المستند..." else "جارٍ تشفير وحماية المستند..."
+                                    scope.launch {
+                                        runCatching {
+                                            val suffix = if (isUnlock) "_unlocked" else "_locked"
+                                            val out = getOutputFile(editPdfName.removeSuffix(".pdf") + suffix, "pdf")
+                                            if (isUnlock) {
+                                                DocumentStudioEngine.unlockPdf(context, editPdfUri!!, pwd, out)
+                                            } else {
+                                                DocumentStudioEngine.protectPdf(context, editPdfUri!!, pwd, out)
+                                            }
+                                        }.onSuccess { file ->
+                                            lastOutputFile = file
+                                            onMessage(if (isUnlock) "تم فك القفل وحفظ نسخة مفتوحة ✓" else "تم قفل المستند بكلمة مرور (128-bit) ✓")
+                                        }.onFailure { e ->
+                                            onMessage("تعذّرت العملية: ${e.localizedMessage ?: "تأكد من كلمة المرور"}")
+                                        }
+                                        isProcessing = false
+                                    }
+                                }
+                            ) { Text(if (protectUnlockMode) "فك القفل" else "قفل الآن", color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showProtectDialog = false }) { Text("إلغاء", color = TextMuted) }
+                        }
+                    )
+                }
+
+                if (showExportImgDialog && editPdfUri != null) {
+                    val selIndices = editPages.filter { it.selected }.map { it.originalIndex }
+                    val countToExport = if (selIndices.isNotEmpty()) selIndices.size else editPages.size
+                    AlertDialog(
+                        onDismissRequest = { showExportImgDialog = false },
+                        containerColor = CardDark,
+                        title = { Text("تصدير الصفحات كصور", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("سيتم حفظ $countToExport صفحة في معرض الهاتف (Pictures/IktifaExports).", color = TextSecondary, fontSize = 12.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    FilterChip(selected = !exportAsPng, onClick = { exportAsPng = false }, label = { Text("JPG (خفيف)", fontSize = 11.5.sp) }, modifier = Modifier.weight(1f))
+                                    FilterChip(selected = exportAsPng, onClick = { exportAsPng = true }, label = { Text("PNG (دقة عالية)", fontSize = 11.5.sp) }, modifier = Modifier.weight(1f))
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = !isProcessing,
+                                onClick = {
+                                    showExportImgDialog = false
+                                    isProcessing = true
+                                    progressLabel = "جارٍ تصدير الصفحات كصور..."
+                                    scope.launch {
+                                        runCatching {
+                                            DocumentStudioEngine.exportPdfPagesToImages(
+                                                context = context,
+                                                pdfUri = editPdfUri!!,
+                                                docBaseName = editPdfName,
+                                                pageIndices = selIndices,
+                                                asPng = exportAsPng
+                                            ) { c, t -> progressLabel = "تصدير صورة $c من $t..." }
+                                        }.onSuccess { cnt ->
+                                            onMessage("تم حفظ $cnt صورة في معرض الصور (IktifaExports) ✓")
+                                        }.onFailure { e ->
+                                            onMessage("تعذّر التصدير: ${e.localizedMessage ?: "خطأ"}")
+                                        }
+                                        isProcessing = false
+                                    }
+                                }
+                            ) { Text("تصدير الآن", color = BrandBlue, fontWeight = FontWeight.Bold) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showExportImgDialog = false }) { Text("إلغاء", color = TextMuted) }
+                        }
+                    )
+                }
+
                 Button(
                     onClick = { pickEditPdfLauncher.launch(arrayOf("application/pdf")) },
                     modifier = Modifier.fillMaxWidth(),
@@ -576,7 +759,48 @@ fun DocumentStudioScreen(
                 ) {
                     Icon(Icons.Rounded.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (editPdfName.isBlank()) "اختر ملف PDF للتعديل والتقسيم" else editPdfName, maxLines = 1, fontSize = 12.sp)
+                    Text(if (editPdfName.isBlank()) "اختر ملف PDF للتعديل والأدوات" else editPdfName, maxLines = 1, fontSize = 12.sp, overflow = TextOverflow.Ellipsis)
+                }
+                if (editPdfUri != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { showCompressDialog = true },
+                            enabled = !isProcessing && editPages.isNotEmpty(),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Compress, contentDescription = null, tint = Color(0xFF34D399), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("ضغط", color = Color(0xFF34D399), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                protectUnlockMode = editPages.isEmpty()
+                                showProtectDialog = true
+                            },
+                            enabled = !isProcessing,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("قفل/فك", color = Color(0xFFFBBF24), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        OutlinedButton(
+                            onClick = { showExportImgDialog = true },
+                            enabled = !isProcessing && editPages.isNotEmpty(),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Collections, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("لصور", color = BrandBlue, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 if (editPdfUri != null && editPages.isNotEmpty()) {
@@ -654,16 +878,26 @@ fun DocumentStudioScreen(
                 }
             }
 
-            // TAB 3: Pro Document Viewer & Recent Documents Library
+            // TAB 3: Iktifa Local Library & Recent Documents
             3 -> {
+                fun loadStudioFiles(): List<File> {
+                    val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "IktifaStudio")
+                    if (!dir.exists()) return emptyList()
+                    return dir.listFiles()?.filter { it.isFile && (it.name.endsWith(".pdf", true) || it.name.endsWith(".zip", true)) }
+                        ?.sortedByDescending { it.lastModified() }
+                        .orEmpty()
+                }
+                var libraryMode by rememberSaveable { mutableIntStateOf(0) } // 0=IktifaStudio, 1=Recent
+                var studioFiles by remember { mutableStateOf(loadStudioFiles()) }
                 var recentDocs by remember { mutableStateOf(RecentDocumentsStore.list(context)) }
-                LaunchedEffect(subTab) {
+                LaunchedEffect(subTab, lastOutputFile) {
+                    studioFiles = loadStudioFiles()
                     recentDocs = RecentDocumentsStore.list(context)
                 }
 
                 Column(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -680,7 +914,7 @@ fun DocumentStudioScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("فتح PDF", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                         }
-                        if (recentDocs.isNotEmpty()) {
+                        if (libraryMode == 1 && recentDocs.isNotEmpty()) {
                             OutlinedButton(
                                 onClick = {
                                     RecentDocumentsStore.clear(context)
@@ -694,25 +928,92 @@ fun DocumentStudioScreen(
                         }
                     }
 
-                    if (recentDocs.isEmpty()) {
-                        Box(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(Icons.Rounded.MenuBook, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(48.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = libraryMode == 0,
+                            onClick = { libraryMode = 0; studioFiles = loadStudioFiles() },
+                            label = { Text("ملفات إكتفاء (${studioFiles.size})", fontSize = 11.5.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = libraryMode == 1,
+                            onClick = { libraryMode = 1; recentDocs = RecentDocumentsStore.list(context) },
+                            label = { Text("الأخيرة (${recentDocs.size})", fontSize = 11.5.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (libraryMode == 0) {
+                        if (studioFiles.isEmpty()) {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Rounded.FolderSpecial, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(46.dp))
+                                    Text("لا توجد ملفات محفوظة في إكتفاء بعد", color = TextMuted, fontSize = 12.5.sp)
+                                }
+                            }
+                        } else {
+                            LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                itemsIndexed(studioFiles, key = { _, f -> f.absolutePath }) { _, f ->
+                                    val isPdf = f.name.endsWith(".pdf", true)
+                                    Surface(
+                                        color = CardDark,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                if (isPdf) {
+                                                    onOpenPdfViewer(fileToContentUri(f), f.name)
+                                                } else {
+                                                    shareFile(f)
+                                                }
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                if (isPdf) Icons.Rounded.PictureAsPdf else Icons.Rounded.FolderZip,
+                                                contentDescription = null,
+                                                tint = if (isPdf) Color(0xFFF87171) else Color(0xFFFBBF24),
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(f.name, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(ArabicText.formatBytes(f.length()), color = TextMuted, fontSize = 11.sp)
+                                            }
+                                            IconButton(onClick = { onUploadFileToDrive(fileToContentUri(f)) }, modifier = Modifier.size(30.dp)) {
+                                                Icon(Icons.Rounded.CloudUpload, contentDescription = "درايف", tint = BrandBlue, modifier = Modifier.size(17.dp))
+                                            }
+                                            IconButton(onClick = { shareFile(f) }, modifier = Modifier.size(30.dp)) {
+                                                Icon(Icons.Rounded.Share, contentDescription = "مشاركة", tint = Color(0xFF34D399), modifier = Modifier.size(17.dp))
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    runCatching { f.delete() }
+                                                    studioFiles = loadStudioFiles()
+                                                    onMessage("تم حذف ${f.name}")
+                                                },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف", tint = Color(0xFFF87171), modifier = Modifier.size(17.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (recentDocs.isEmpty()) {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.MenuBook, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(46.dp))
                                 Text("لا توجد مستندات حديثة", color = TextMuted, fontSize = 12.5.sp)
                             }
                         }
                     } else {
-                        Text("المستندات الأخيرة (${recentDocs.size})", color = TextMuted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        LazyColumn(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             itemsIndexed(recentDocs, key = { _, d -> d.uriString }) { _, doc ->
                                 Surface(
                                     color = CardDark,
