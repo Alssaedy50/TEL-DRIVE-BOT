@@ -15,6 +15,7 @@ import com.alssaedy.teledrive.study.StudyForwardConfig
 import com.alssaedy.teledrive.study.StudyForwardLog
 import com.alssaedy.teledrive.study.StudyForwardTestResult
 import com.alssaedy.teledrive.study.StudyHealth
+import com.alssaedy.teledrive.study.StudyTaskItem
 
 data class MainUiState(
     val isFirebaseConfigured: Boolean = false,
@@ -56,5 +57,6 @@ data class MainUiState(
     val studyForwardConfig: StudyForwardConfig = StudyForwardConfig(),
     val studyForwardLogs: List<StudyForwardLog> = emptyList(),
     val studyForwardTestResult: StudyForwardTestResult? = null,
-    val studyAlarmSettings: StudyAlarmSettings = StudyAlarmSettings()
+    val studyAlarmSettings: StudyAlarmSettings = StudyAlarmSettings(),
+    val studyTasks: List<StudyTaskItem> = emptyList()
 )

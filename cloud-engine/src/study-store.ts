@@ -42,7 +42,13 @@ export interface CachedStudyChannel {
 
 export interface StudyTask {
   id: string;
-  action: 'send_code' | 'verify_code' | 'list_channels' | 'sync_events' | 'forward_run';
+  action:
+    | 'send_code'
+    | 'verify_code'
+    | 'list_channels'
+    | 'sync_events'
+    | 'forward_run'
+    | 'forward_one';
   status: 'queued' | 'running' | 'completed' | 'failed';
   payload?: {
     phone?: string;
@@ -50,6 +56,10 @@ export interface StudyTask {
     passwordEnc?: string;
     limit?: number;
     force?: boolean;
+    channelId?: string;
+    messageIds?: number[];
+    contextHeader?: string | null;
+    logId?: string;
   };
   result?: Record<string, unknown> | null;
   errorAr?: string | null;
@@ -546,4 +556,50 @@ export async function clearForwardLogs(): Promise<void> {
   if (!snap.empty) {
     await batch.commit();
   }
+}
+
+export async function updateForwardLog(
+  logId: string,
+  patch: Partial<ForwardLogEntry>
+): Promise<void> {
+  await FORWARD_LOGS_COL().doc(logId).set(patch, { merge: true });
+}
+
+export async function listRecentStudyTasks(limit = 10): Promise<StudyTask[]> {
+  const snap = await TASKS_COL()
+    .orderBy('createdAt', 'desc')
+    .limit(Math.max(1, Math.min(limit, 30)))
+    .get();
+  return snap.docs.map((d) => d.data() as StudyTask);
+}
+
+export async function cancelQueuedStudyTasks(): Promise<number> {
+  const snap = await TASKS_COL().where('status', '==', 'queued').limit(50).get();
+  const batch = getDb().batch();
+  for (const doc of snap.docs) {
+    batch.set(
+      doc.ref,
+      { status: 'failed', errorAr: 'تم الإلغاء يدوياً من التطبيق.', updatedAt: Date.now() },
+      { merge: true }
+    );
+  }
+  if (!snap.empty) await batch.commit();
+  return snap.size;
+}
+
+export async function deleteStudySecretKey(
+  keyName: 'gemini' | 'groq' | 'openrouter' | 'telegram_api_hash' | 'telegram_session'
+): Promise<void> {
+  const fieldMap: Record<typeof keyName, string> = {
+    gemini: 'geminiApiKeyEnc',
+    groq: 'groqApiKeyEnc',
+    openrouter: 'openrouterApiKeyEnc',
+    telegram_api_hash: 'telegramApiHashEnc',
+    telegram_session: 'telegramSessionEnc',
+  };
+  await CONFIG_DOC().set({ [fieldMap[keyName]]: '', updatedAt: Date.now() }, { merge: true });
+}
+
+export async function resetForwardCursors(): Promise<void> {
+  await CONFIG_DOC().set({ lastForwardedMsgIds: {}, updatedAt: Date.now() }, { merge: true });
 }

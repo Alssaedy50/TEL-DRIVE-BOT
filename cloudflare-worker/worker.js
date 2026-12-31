@@ -3282,19 +3282,28 @@ export default {
             return JSON.parse(txt);
           };
 
-          const runEdgeAiJson = async (cfg, prompt) => {
+          const runEdgeAiJson = async (cfg, prompt, inlineMedia = null) => {
             const gKey = await safeDecryptEdge(cfg.geminiApiKeyEnc);
             const grKey = await safeDecryptEdge(cfg.groqApiKeyEnc);
             const orKey = await safeDecryptEdge(cfg.openrouterApiKeyEnc);
             const errs = [];
+            const isImg = Boolean(inlineMedia && String(inlineMedia.mimeType || '').startsWith('image/'));
+            const isPdf = Boolean(inlineMedia && inlineMedia.mimeType === 'application/pdf');
             if (gKey) {
-              for (const model of ['gemini-helium', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']) {
+              const gParts = [{ text: prompt }];
+              if (inlineMedia && inlineMedia.base64 && (isImg || isPdf)) {
+                gParts.push({ inline_data: { mime_type: inlineMedia.mimeType, data: inlineMedia.base64 } });
+              }
+              const gModels = (isImg || isPdf)
+                ? ['gemini-4-neon', 'gemini-4-carbon', 'gemini-helium', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
+                : ['gemini-helium', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+              for (const model of gModels) {
                 try {
                   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gKey },
                     body: JSON.stringify({
-                      contents: [{ parts: [{ text: prompt }] }],
+                      contents: [{ parts: gParts }],
                       generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
                     }),
                   });
@@ -3305,13 +3314,19 @@ export default {
                 } catch (e) { errs.push(String(e?.message || e)); }
               }
             }
-            if (grKey) {
-              for (const model of ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'llama-3.3-70b-versatile']) {
+            if (!isPdf && grKey) {
+              const uContent = isImg
+                ? [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: `data:${inlineMedia.mimeType};base64,${inlineMedia.base64}` } }]
+                : prompt;
+              const grModels = isImg
+                ? ['qwen/qwen3.8-27b', 'meta-llama/llama-4-scout-17b-16e-instruct']
+                : ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'llama-3.3-70b-versatile'];
+              for (const model of grModels) {
                 try {
                   const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${grKey}` },
-                    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0.1, response_format: { type: 'json_object' } }),
+                    body: JSON.stringify({ model, messages: [{ role: 'user', content: uContent }], temperature: 0.1, response_format: { type: 'json_object' } }),
                   });
                   if (!r.ok) { errs.push(`Groq ${model} HTTP ${r.status}`); continue; }
                   const j = await r.json();
@@ -3319,13 +3334,19 @@ export default {
                 } catch (e) { errs.push(String(e?.message || e)); }
               }
             }
-            if (orKey) {
-              for (const model of ['nvidia/nemotron-3-ultra-550b-a55b:free', 'google/gemma-4-31b-it:free', 'openrouter/free']) {
+            if (!isPdf && orKey) {
+              const uContent = isImg
+                ? [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: `data:${inlineMedia.mimeType};base64,${inlineMedia.base64}` } }]
+                : prompt;
+              const orModels = isImg
+                ? ['google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free', 'openrouter/free']
+                : ['nvidia/nemotron-3-ultra-550b-a55b:free', 'google/gemma-4-31b-it:free', 'openrouter/free'];
+              for (const model of orModels) {
                 try {
                   const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${orKey}`, 'HTTP-Referer': 'https://naqel-cloud-engine.app', 'X-Title': 'NaqelStudyAI' },
-                    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0.1, response_format: { type: 'json_object' } }),
+                    body: JSON.stringify({ model, messages: [{ role: 'user', content: uContent }], temperature: 0.1, response_format: { type: 'json_object' } }),
                   });
                   if (!r.ok) { errs.push(`OpenRouter ${model} HTTP ${r.status}`); continue; }
                   const j = await r.json();
@@ -3334,6 +3355,12 @@ export default {
               }
             }
             throw new Error(errs.length ? errs.slice(0, 3).join(' | ') : 'يرجى إدخال مفتاح Gemini أو Groq أو OpenRouter أولاً.');
+          };
+
+          const transferBotUser = (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim().replace(/^@/, '');
+          const isTransferBotTarget = (raw) => {
+            const cleaned = String(raw || '').trim().replace(/^@/, '').toLowerCase();
+            return Boolean(cleaned && transferBotUser && cleaned === transferBotUser.toLowerCase());
           };
 
           if (request.method === 'GET' && path === '/api/study/health') {
@@ -3347,6 +3374,7 @@ export default {
             const forwardLive = Boolean(fwd.enabled && !fwd.dryRun && fwd.target);
             return jsonResp({
               ok: true,
+              transferBotUsername: transferBotUser,
               hasAi: cfg.hasGemini || cfg.hasGroq || cfg.hasOpenrouter,
               hasGemini: cfg.hasGemini,
               hasGroq: cfg.hasGroq,
@@ -3378,6 +3406,31 @@ export default {
             if (orKey) patch.openrouterApiKeyEnc = await encryptSecret(orKey, env);
             await fsSet(env, 'study_assistant/config', patch, true);
             return jsonResp({ ok: true, status: 'saved' });
+          }
+
+          const delKeyMatch = path.match(/^\/api\/study\/config\/key\/([^/]+)$/);
+          if (request.method === 'DELETE' && delKeyMatch) {
+            const kName = decodeURIComponent(delKeyMatch[1]).trim().toLowerCase();
+            const map = {
+              gemini: 'geminiApiKeyEnc',
+              groq: 'groqApiKeyEnc',
+              openrouter: 'openrouterApiKeyEnc',
+              telegram_api_hash: 'telegramApiHashEnc',
+              telegram_session: 'telegramSessionEnc',
+            };
+            if (!map[kName]) return jsonResp({ errorAr: 'اسم المفتاح غير صالح.' }, 400);
+            await fsSet(env, 'study_assistant/config', { [map[kName]]: '', updatedAt: Date.now() }, true);
+            return jsonResp({ ok: true });
+          }
+
+          if (request.method === 'POST' && path === '/api/study/auth/logout') {
+            await fsSet(env, 'study_assistant/config', { telegramSessionEnc: '', phoneCodeHashesEnc: '', updatedAt: Date.now() }, true);
+            return jsonResp({ ok: true });
+          }
+
+          if (request.method === 'POST' && path === '/api/study/cooldown/clear') {
+            await fsSet(env, 'study_assistant/config', { cooldownUntil: 0, updatedAt: Date.now() }, true);
+            return jsonResp({ ok: true });
           }
 
           if (request.method === 'POST' && path === '/api/study/auth/send-code') {
@@ -3448,10 +3501,87 @@ export default {
             return jsonResp({ events });
           }
 
+          if (request.method === 'POST' && path === '/api/study/events') {
+            const b = await request.json().catch(() => ({}));
+            const title = String(b.title || '').trim();
+            if (!title) return jsonResp({ errorAr: 'عنوان الموعد مطلوب.' }, 400);
+            const msgId = Number(b.messageId || Date.now());
+            const chId = String(b.channelId || 'manual');
+            const id = String(b.id || `${chId}_${msgId}`);
+            const ev = {
+              id,
+              channelId: chId,
+              channelTitle: String(b.channelTitle || 'إضافة يدوية'),
+              messageId: msgId,
+              eventType: ['lecture', 'exam', 'assignment', 'cancellation', 'announcement'].includes(String(b.eventType)) ? String(b.eventType) : 'announcement',
+              course: String(b.course || 'عام').trim(),
+              title,
+              date: b.date ? String(b.date).trim() : null,
+              startTime: b.startTime ? String(b.startTime).trim() : null,
+              endTime: b.endTime ? String(b.endTime).trim() : null,
+              locationOrLink: b.locationOrLink ? String(b.locationOrLink).trim() : null,
+              notes: String(b.notes || '').trim(),
+              rawText: String(b.rawText || title).trim(),
+              isUrgent: Boolean(b.isUrgent),
+              createdAt: new Date().toISOString(),
+            };
+            await fsSet(env, `study_events/${encodeURIComponent(id)}`, ev, true);
+            return jsonResp({ ok: true, event: ev });
+          }
+
           const delEvMatch = path.match(/^\/api\/study\/events\/([^/]+)$/);
           if (request.method === 'DELETE' && delEvMatch) {
             await fsDelete(env, `study_events/${encodeURIComponent(decodeURIComponent(delEvMatch[1]))}`);
             return jsonResp({ ok: true });
+          }
+
+          if (request.method === 'POST' && path === '/api/study/analyze') {
+            const b = await request.json().catch(() => ({}));
+            const text = String(b.text || '').trim();
+            const rawB64 = String(b.fileBase64 || '').trim();
+            const mimeType = String(b.mimeType || '').trim();
+            const fileName = String(b.fileName || '').trim();
+            if (!text && !rawB64) return jsonResp({ errorAr: 'أدخل نصاً أو اختر صورة/ملف PDF أولاً.' }, 400);
+            const cfg = await getEdgeStudyCfg();
+            const nowYemen = new Date(Date.now() + 3 * 3600 * 1000);
+            const today = nowYemen.toISOString().slice(0, 10);
+            const in5 = new Date(nowYemen.getTime() + 5 * 86400 * 1000).toISOString().slice(0, 10);
+            const inlineMedia = rawB64 && mimeType ? { mimeType, base64: rawB64.includes(',') ? rawB64.split(',', 2)[1] : rawB64 } : null;
+            const prompt =
+              `أنت مساعد أكاديمي طبي فائق الدقة. استخرج جميع المواعيد والمهام الدراسية من المحتوى.\n` +
+              `اليوم (بتوقيت اليمن UTC+3): ${today} | نطاق العاجل: ${today} إلى ${in5}\n` +
+              (fileName ? `اسم الملف: ${fileName}\n` : '') +
+              `أعد JSON فقط: {"is_study_related":bool,"items":[{"event_type":"lecture|exam|assignment|cancellation|announcement","course":"المادة","title":"عنوان","date":"YYYY-MM-DD|null","start_time":"HH:MM|null","end_time":"HH:MM|null","location_or_link":"المكان|null","notes":"تفاصيل","is_urgent":bool}]}\n` +
+              (text ? `\nالنص:\n${text.slice(0, 12000)}` : '');
+            const { data, provider, model } = await runEdgeAiJson(cfg, prompt, inlineMedia);
+            const items = data?.is_study_related && Array.isArray(data.items) ? data.items : [];
+            const saved = [];
+            const baseMsgId = Date.now();
+            for (let i = 0; i < items.length; i++) {
+              const it = items[i];
+              const mId = items.length > 1 ? baseMsgId * 10 + i : baseMsgId;
+              const id = `direct_${mId}`;
+              const ev = {
+                id,
+                channelId: 'direct',
+                channelTitle: String(b.channelTitle || 'تحليل مباشر'),
+                messageId: mId,
+                eventType: ['lecture', 'exam', 'assignment', 'cancellation', 'announcement'].includes(String(it?.event_type)) ? String(it.event_type) : 'announcement',
+                course: String(it?.course || 'عام').trim(),
+                title: String(it?.title || 'موعد دراسي').trim(),
+                date: it?.date && /^\d{4}-\d{2}-\d{2}$/.test(String(it.date)) ? String(it.date) : null,
+                startTime: it?.start_time ? String(it.start_time).slice(0, 5) : null,
+                endTime: it?.end_time ? String(it.end_time).slice(0, 5) : null,
+                locationOrLink: it?.location_or_link ? String(it.location_or_link).trim() : null,
+                notes: String(it?.notes || '').trim(),
+                rawText: text.slice(0, 800) || `[ملف: ${fileName || mimeType}]`,
+                isUrgent: Boolean(it?.is_urgent),
+                createdAt: new Date().toISOString(),
+              };
+              await fsSet(env, `study_events/${encodeURIComponent(id)}`, ev, true);
+              saved.push(ev);
+            }
+            return jsonResp({ ok: true, extracted: saved.length > 0, count: saved.length, events: saved, provider, model });
           }
 
           if (request.method === 'POST' && path === '/api/study/sync') {
@@ -3464,11 +3594,15 @@ export default {
             const nowSec = Date.now() / 1000;
             const remaining = Math.max(0, Math.floor((cfg.cooldownUntil || 0) - nowSec));
             const forwardLive = Boolean(config.enabled && !config.dryRun && config.target);
-            return jsonResp({ config, stats: computeEdgeFwdStats(logs), safety: { readOnly: !forwardLive, forwardLive, floodWaitSeconds: remaining, status: remaining > 0 ? 'cooldown' : 'protected' } });
+            return jsonResp({ config, transferBotUsername: transferBotUser, stats: computeEdgeFwdStats(logs), safety: { readOnly: !forwardLive, forwardLive, floodWaitSeconds: remaining, status: remaining > 0 ? 'cooldown' : 'protected' } });
           }
 
           if (request.method === 'POST' && path === '/api/study/forward/config') {
             const b = await request.json().catch(() => ({}));
+            const targetCandidate = typeof b.target === 'string' ? b.target.trim() : '';
+            if (isTransferBotTarget(targetCandidate)) {
+              return jsonResp({ errorAr: `لا يمكن تعيين بوت النقل الخاص بتطبيق ناقل (@${transferBotUser}) كوجهة لـ MEDBOT-JS! اختر @username بوت MEDBOT أو معرّف قناة /connect_input.` }, 400);
+            }
             const cur = await getEdgeFwdCfg();
             const next = {
               ...DEFAULT_FWD_CFG,
@@ -3491,6 +3625,11 @@ export default {
             };
             await fsSet(env, 'study_assistant/forward_config', next, false);
             return jsonResp({ ok: true, config: next });
+          }
+
+          if (request.method === 'POST' && path === '/api/study/forward/reset-dedup') {
+            await fsSet(env, 'study_assistant/config', { lastForwardedMsgIds: {}, updatedAt: Date.now() }, true);
+            return jsonResp({ ok: true });
           }
 
           if (request.method === 'POST' && path === '/api/study/forward/run') {
@@ -3526,10 +3665,55 @@ export default {
             return jsonResp({ logs, stats: computeEdgeFwdStats(docs) });
           }
 
+          const approveLogMatch = path.match(/^\/api\/study\/forward\/logs\/([^/]+)\/approve$/);
+          if (request.method === 'POST' && approveLogMatch) {
+            const logId = decodeURIComponent(approveLogMatch[1]);
+            const body = await request.json().catch(() => ({}));
+            const logDoc = await fsGet(env, `study_forward_logs/${encodeURIComponent(logId)}`);
+            if (!logDoc) return jsonResp({ errorAr: 'السجل غير موجود.' }, 404);
+            const fwd = await getEdgeFwdCfg();
+            if (!fwd.target) return jsonResp({ errorAr: 'حدد وجهة التحويل (MEDBOT-JS) واحفظها أولاً.' }, 400);
+            if (isTransferBotTarget(fwd.target)) return jsonResp({ errorAr: `لا يمكن التحويل إلى بوت النقل @${transferBotUser}!` }, 400);
+            const msgIds = Array.isArray(logDoc.messageIds) && logDoc.messageIds.length
+              ? logDoc.messageIds.map(Number)
+              : [Number(logDoc.messageId || 0)].filter((n) => n > 0);
+            const ctxHdr = typeof body.contextHeader === 'string' ? body.contextHeader.trim() : (logDoc.contextHeader || null);
+            await fsSet(env, `study_forward_logs/${encodeURIComponent(logId)}`, { reason: 'في انتظار التحويل اليدوي إلى MEDBOT...' }, true);
+            return jsonResp(await enqueueStudyTask('forward_one', {
+              channelId: String(logDoc.channelId || ''),
+              messageIds: msgIds,
+              contextHeader: ctxHdr,
+              logId,
+            }));
+          }
+
+          const dismissLogMatch = path.match(/^\/api\/study\/forward\/logs\/([^/]+)\/dismiss$/);
+          if (request.method === 'POST' && dismissLogMatch) {
+            const logId = decodeURIComponent(dismissLogMatch[1]);
+            await fsSet(env, `study_forward_logs/${encodeURIComponent(logId)}`, { status: 'skipped', reason: 'تم التجاهل يدوياً من التطبيق' }, true);
+            return jsonResp({ ok: true });
+          }
+
           if (request.method === 'DELETE' && path === '/api/study/forward/logs') {
             const docs = await fsList(env, 'study_forward_logs', 200).catch(() => []);
             await Promise.all(docs.map((d) => fsDelete(env, `study_forward_logs/${encodeURIComponent(String(d.id || d._id))}`).catch(() => {})));
             return jsonResp({ ok: true, stats: { total: 0, forwarded: 0, dry_run: 0, skipped: 0, review: 0, error: 0 } });
+          }
+
+          if (request.method === 'GET' && path === '/api/study/tasks') {
+            const docs = await fsList(env, 'study_tasks', 30).catch(() => []);
+            const tasks = docs
+              .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+              .slice(0, 10)
+              .map((t) => ({ id: t.id, action: t.action, status: t.status, errorAr: t.errorAr || null, createdAt: t.createdAt, updatedAt: t.updatedAt }));
+            return jsonResp({ tasks });
+          }
+
+          if (request.method === 'DELETE' && path === '/api/study/tasks/pending') {
+            const docs = await fsList(env, 'study_tasks', 50).catch(() => []);
+            const pending = docs.filter((d) => d && d.status === 'queued');
+            await Promise.all(pending.map((d) => fsSet(env, `study_tasks/${encodeURIComponent(String(d.id || d._id))}`, { status: 'failed', errorAr: 'تم الإلغاء يدوياً من التطبيق.', updatedAt: Date.now() }, true)));
+            return jsonResp({ ok: true, cancelled: pending.length });
           }
 
           const taskMatch = path.match(/^\/api\/study\/tasks\/([^/]+)$/);

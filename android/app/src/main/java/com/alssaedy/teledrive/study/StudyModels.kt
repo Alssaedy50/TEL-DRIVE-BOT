@@ -48,7 +48,8 @@ data class StudyForwardConfig(
     val includeAudio: Boolean = true,
     val includePhotos: Boolean = true,
     val includeDocuments: Boolean = true,
-    val includeLinks: Boolean = true
+    val includeLinks: Boolean = true,
+    val sourceChannelIds: List<String> = emptyList()
 ) {
     companion object {
         const val DEFAULT_EXCLUDE_RULES =
@@ -58,6 +59,8 @@ data class StudyForwardConfig(
 
 data class StudyForwardLog(
     val id: String = "",
+    val channelId: String = "",
+    val messageIds: List<Long> = emptyList(),
     val channelTitle: String = "",
     val mediaKind: String = "text",
     val fileName: String? = null,
@@ -81,7 +84,16 @@ data class StudyForwardTestResult(
     val model: String = ""
 )
 
+data class StudyTaskItem(
+    val id: String = "",
+    val action: String = "",
+    val status: String = "queued",
+    val errorAr: String? = null,
+    val createdAt: Long = 0L
+)
+
 data class StudyHealth(
+    val transferBotUsername: String = "UMED_TD_bot",
     val hasAi: Boolean = false,
     val hasGemini: Boolean = false,
     val hasGroq: Boolean = false,

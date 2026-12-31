@@ -775,6 +775,7 @@ class EngineApiClient(context: Context? = null) {
         val fwd = j.optJSONObject("forwardStatus") ?: JSONObject()
         val st = fwd.optJSONObject("stats") ?: JSONObject()
         return StudyHealth(
+            transferBotUsername = j.optString("transferBotUsername", "UMED_TD_bot").ifBlank { "UMED_TD_bot" },
             hasAi = j.optBoolean("hasAi", false),
             hasGemini = j.optBoolean("hasGemini", false),
             hasGroq = j.optBoolean("hasGroq", false),
@@ -817,6 +818,14 @@ class EngineApiClient(context: Context? = null) {
         requestJson("POST", "/api/study/config", body)
     }
 
+    suspend fun deleteStudyKey(keyName: String) {
+        requestJson("DELETE", "/api/study/config/key/${URLEncoder.encode(keyName, "UTF-8")}")
+    }
+
+    suspend fun clearStudyCooldown() {
+        requestJson("POST", "/api/study/cooldown/clear")
+    }
+
     suspend fun sendStudyTgCode(phone: String): JSONObject {
         return requestJson("POST", "/api/study/auth/send-code", JSONObject().put("phone", phone.trim()))
     }
@@ -825,6 +834,10 @@ class EngineApiClient(context: Context? = null) {
         val body = JSONObject().put("phone", phone.trim()).put("code", code.trim())
         if (!password.isNullOrBlank()) body.put("password", password)
         return requestJson("POST", "/api/study/auth/verify", body)
+    }
+
+    suspend fun logoutStudyTg() {
+        requestJson("POST", "/api/study/auth/logout")
     }
 
     suspend fun getStudyChannels(): List<StudyChannel> {
@@ -885,6 +898,48 @@ class EngineApiClient(context: Context? = null) {
         }
     }
 
+    suspend fun addStudyEvent(
+        eventType: String,
+        course: String,
+        title: String,
+        date: String?,
+        startTime: String?,
+        endTime: String?,
+        locationOrLink: String?,
+        notes: String,
+        isUrgent: Boolean
+    ): JSONObject {
+        val body = JSONObject()
+            .put("eventType", eventType)
+            .put("course", course.ifBlank { "عام" })
+            .put("title", title.trim())
+            .put("date", date?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("startTime", startTime?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("endTime", endTime?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("locationOrLink", locationOrLink?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("notes", notes.trim())
+            .put("isUrgent", isUrgent)
+        return requestJson("POST", "/api/study/events", body)
+    }
+
+    suspend fun analyzeStudyDirect(
+        channelTitle: String,
+        text: String,
+        fileBase64: String? = null,
+        mimeType: String? = null,
+        fileName: String? = null
+    ): JSONObject {
+        val body = JSONObject()
+            .put("channelTitle", channelTitle.ifBlank { "تحليل مباشر" })
+            .put("text", text.trim())
+        if (!fileBase64.isNullOrBlank() && !mimeType.isNullOrBlank()) {
+            body.put("fileBase64", fileBase64)
+            body.put("mimeType", mimeType)
+            if (!fileName.isNullOrBlank()) body.put("fileName", fileName)
+        }
+        return requestJson("POST", "/api/study/analyze", body)
+    }
+
     suspend fun deleteStudyEvent(id: String) {
         requestJson("DELETE", "/api/study/events/${URLEncoder.encode(id, "UTF-8")}")
     }
@@ -896,6 +951,15 @@ class EngineApiClient(context: Context? = null) {
     suspend fun getStudyForwardConfig(): StudyForwardConfig {
         val j = requestJson("GET", "/api/study/forward/config")
         val c = j.optJSONObject("config") ?: JSONObject()
+        val srcArr = c.optJSONArray("sourceChannelIds")
+        val srcIds = buildList {
+            if (srcArr != null) {
+                for (i in 0 until srcArr.length()) {
+                    val v = srcArr.optString(i, "").trim()
+                    if (v.isNotBlank()) add(v)
+                }
+            }
+        }
         return StudyForwardConfig(
             enabled = c.optBoolean("enabled", false),
             target = c.optString("target", ""),
@@ -909,11 +973,14 @@ class EngineApiClient(context: Context? = null) {
             includeAudio = c.optBoolean("includeAudio", true),
             includePhotos = c.optBoolean("includePhotos", true),
             includeDocuments = c.optBoolean("includeDocuments", true),
-            includeLinks = c.optBoolean("includeLinks", true)
+            includeLinks = c.optBoolean("includeLinks", true),
+            sourceChannelIds = srcIds
         )
     }
 
     suspend fun saveStudyForwardConfig(cfg: StudyForwardConfig) {
+        val srcArr = JSONArray()
+        cfg.sourceChannelIds.forEach { srcArr.put(it) }
         val body = JSONObject()
             .put("enabled", cfg.enabled)
             .put("target", cfg.target)
@@ -928,7 +995,12 @@ class EngineApiClient(context: Context? = null) {
             .put("includePhotos", cfg.includePhotos)
             .put("includeDocuments", cfg.includeDocuments)
             .put("includeLinks", cfg.includeLinks)
+            .put("sourceChannelIds", srcArr)
         requestJson("POST", "/api/study/forward/config", body)
+    }
+
+    suspend fun resetStudyForwardDedup() {
+        requestJson("POST", "/api/study/forward/reset-dedup")
     }
 
     suspend fun triggerStudyForwardRun(force: Boolean): JSONObject {
@@ -971,9 +1043,23 @@ class EngineApiClient(context: Context? = null) {
         return buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val msgArr = o.optJSONArray("messageIds")
+                val msgIds = buildList {
+                    if (msgArr != null) {
+                        for (k in 0 until msgArr.length()) {
+                            val v = msgArr.optLong(k, 0L)
+                            if (v > 0L) add(v)
+                        }
+                    } else {
+                        val single = o.optLong("messageId", 0L)
+                        if (single > 0L) add(single)
+                    }
+                }
                 add(
                     StudyForwardLog(
                         id = o.optString("id"),
+                        channelId = o.optString("channelId", ""),
+                        messageIds = msgIds,
                         channelTitle = o.optString("channelTitle", ""),
                         mediaKind = o.optString("mediaKind", "text"),
                         fileName = o.optString("fileName").takeIf { it.isNotBlank() && it != "null" },
@@ -991,8 +1077,42 @@ class EngineApiClient(context: Context? = null) {
         }
     }
 
+    suspend fun approveStudyForwardLog(logId: String, contextHeader: String?): JSONObject {
+        val body = JSONObject()
+        if (!contextHeader.isNullOrBlank()) body.put("contextHeader", contextHeader.trim())
+        return requestJson("POST", "/api/study/forward/logs/${URLEncoder.encode(logId, "UTF-8")}/approve", body)
+    }
+
+    suspend fun dismissStudyForwardLog(logId: String) {
+        requestJson("POST", "/api/study/forward/logs/${URLEncoder.encode(logId, "UTF-8")}/dismiss")
+    }
+
     suspend fun clearStudyForwardLogs() {
         requestJson("DELETE", "/api/study/forward/logs")
+    }
+
+    suspend fun getStudyTasks(): List<StudyTaskItem> {
+        val j = requestJson("GET", "/api/study/tasks")
+        val arr = j.optJSONArray("tasks") ?: JSONArray()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    StudyTaskItem(
+                        id = o.optString("id"),
+                        action = o.optString("action"),
+                        status = o.optString("status", "queued"),
+                        errorAr = o.optString("errorAr").takeIf { it.isNotBlank() && it != "null" },
+                        createdAt = o.optLong("createdAt", 0L)
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun cancelPendingStudyTasks(): Int {
+        val j = requestJson("DELETE", "/api/study/tasks/pending")
+        return j.optInt("cancelled", 0)
     }
 
     suspend fun getStudyTask(taskId: String): JSONObject {
