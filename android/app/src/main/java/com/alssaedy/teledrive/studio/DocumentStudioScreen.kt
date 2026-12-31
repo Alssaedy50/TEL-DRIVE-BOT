@@ -179,6 +179,9 @@ fun DocumentStudioScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             val (name, _, _) = DocumentStudioEngine.queryFileMeta(context, uri)
             onOpenPdfViewer(uri, name)
         }
@@ -651,31 +654,104 @@ fun DocumentStudioScreen(
                 }
             }
 
-            // TAB 3: Pro Document Viewer launcher
+            // TAB 3: Pro Document Viewer & Recent Documents Library
             3 -> {
-                Box(
+                var recentDocs by remember { mutableStateOf(RecentDocumentsStore.list(context)) }
+                LaunchedEffect(subTab) {
+                    recentDocs = RecentDocumentsStore.list(context)
+                }
+
+                Column(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentAlignment = Alignment.Center
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.MenuBook, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(64.dp))
-                        Text("عارض المستندات الاحترافي", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            "تكبير فائق النعومة • وضع ليلي ودافئ • استخراج النص • شريط مصغّرات • تحرير مباشر",
-                            color = TextMuted,
-                            fontSize = 12.sp
-                        )
                         Button(
                             onClick = { pickViewerPdfLauncher.launch(arrayOf("application/pdf")) },
                             colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("فتح مستند PDF من الهاتف")
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("فتح PDF", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (recentDocs.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    RecentDocumentsStore.clear(context)
+                                    recentDocs = emptyList()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp)
+                            ) {
+                                Icon(Icons.Rounded.DeleteSweep, contentDescription = "مسح السجل", tint = Color(0xFFF87171), modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+
+                    if (recentDocs.isEmpty()) {
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Rounded.MenuBook, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(48.dp))
+                                Text("لا توجد مستندات حديثة", color = TextMuted, fontSize = 12.5.sp)
+                            }
+                        }
+                    } else {
+                        Text("المستندات الأخيرة (${recentDocs.size})", color = TextMuted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            itemsIndexed(recentDocs, key = { _, d -> d.uriString }) { _, doc ->
+                                Surface(
+                                    color = CardDark,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            runCatching {
+                                                onOpenPdfViewer(Uri.parse(doc.uriString), doc.title)
+                                            }.onFailure {
+                                                onMessage("تعذّر فتح المستند، قد يكون نُقل أو حُذف.")
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = Color(0xFFF87171), modifier = Modifier.size(22.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(doc.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (doc.pageCount > 0) {
+                                                Text("صفحة ${doc.lastPage + 1} من ${doc.pageCount}", color = BrandBlue, fontSize = 11.sp)
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                RecentDocumentsStore.remove(context, doc.uriString)
+                                                recentDocs = RecentDocumentsStore.list(context)
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "إزالة", tint = TextMuted, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

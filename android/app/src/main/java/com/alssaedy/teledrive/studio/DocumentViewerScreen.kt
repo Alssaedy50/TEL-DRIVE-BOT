@@ -14,7 +14,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,6 +60,8 @@ fun DocumentViewerDialog(
     var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isLoadingPage by remember { mutableStateOf(true) }
     var showThumbs by remember { mutableStateOf(true) }
+    var isContinuousScroll by remember { mutableStateOf(false) }
+    val continuousListState = rememberLazyListState()
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
@@ -66,14 +70,41 @@ fun DocumentViewerDialog(
     var showToolsMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(pdfUri) {
-        pageCount = withContext(Dispatchers.IO) {
+        val count = withContext(Dispatchers.IO) {
             DocumentStudioEngine.getPdfPageCount(context, pdfUri)
         }
-        currentPage = 0
+        pageCount = count
+        val savedPage = RecentDocumentsStore.getLastPage(context, pdfUri)
+            .coerceIn(0, (count - 1).coerceAtLeast(0))
+        currentPage = savedPage
+        if (count > 0) {
+            RecentDocumentsStore.record(context, pdfUri, title, savedPage, count)
+        }
     }
 
-    LaunchedEffect(pdfUri, currentPage, readingMode, pageCount) {
-        if (pageCount <= 0) return@LaunchedEffect
+    LaunchedEffect(pdfUri, currentPage, pageCount) {
+        if (pageCount > 0) {
+            RecentDocumentsStore.record(context, pdfUri, title, currentPage, pageCount)
+        }
+    }
+
+    LaunchedEffect(isContinuousScroll, pageCount) {
+        if (isContinuousScroll && pageCount > 0) {
+            continuousListState.scrollToItem(currentPage.coerceIn(0, pageCount - 1))
+        }
+    }
+
+    LaunchedEffect(isContinuousScroll, continuousListState) {
+        if (!isContinuousScroll) return@LaunchedEffect
+        snapshotFlow { continuousListState.firstVisibleItemIndex }.collect { idx ->
+            if (pageCount > 0 && idx in 0 until pageCount && idx != currentPage) {
+                currentPage = idx
+            }
+        }
+    }
+
+    LaunchedEffect(pdfUri, currentPage, readingMode, pageCount, isContinuousScroll) {
+        if (pageCount <= 0 || isContinuousScroll) return@LaunchedEffect
         isLoadingPage = true
         scale = 1f
         offsetX = 0f
@@ -140,6 +171,13 @@ fun DocumentViewerDialog(
                         color = TextMuted,
                         fontSize = 11.sp,
                         maxLines = 1
+                    )
+                }
+                IconButton(onClick = { isContinuousScroll = !isContinuousScroll }) {
+                    Icon(
+                        if (isContinuousScroll) Icons.Rounded.ViewCarousel else Icons.Rounded.ViewDay,
+                        contentDescription = if (isContinuousScroll) "صفحة بصفحة" else "تمرير عمودي",
+                        tint = if (isContinuousScroll) Color(0xFF34D399) else TextSecondary
                     )
                 }
                 IconButton(onClick = { readingMode = (readingMode + 1) % 3 }) {
@@ -247,7 +285,28 @@ fun DocumentViewerDialog(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                if (isLoadingPage || pageBitmap == null) {
+                if (isContinuousScroll && pageCount > 0) {
+                    LazyColumn(
+                        state = continuousListState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offsetX
+                            ),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(pageCount, key = { it }) { pIdx ->
+                            ContinuousPdfPageItem(
+                                pdfUri = pdfUri,
+                                pageIndex = pIdx,
+                                readingMode = readingMode
+                            )
+                        }
+                    }
+                } else if (isLoadingPage || pageBitmap == null) {
                     CircularProgressIndicator(color = BrandBlue)
                 } else {
                     Image(
@@ -313,7 +372,7 @@ fun DocumentViewerDialog(
                     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                         Slider(
                             value = currentPage.toFloat(),
-                            onValueChange = { currentPage = it.toInt().coerceIn(0, pageCount - 1) },
+                            onValueChange = { val target = it.toInt().coerceIn(0, pageCount - 1); currentPage = target; if (isContinuousScroll) scope.launch { continuousListState.scrollToItem(target) } },
                             valueRange = 0f..(pageCount - 1).coerceAtLeast(1).toFloat(),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(24.dp),
                             colors = SliderDefaults.colors(
@@ -332,7 +391,7 @@ fun DocumentViewerDialog(
                                     pageIndex = pIdx,
                                     selected = selected,
                                     readingMode = readingMode,
-                                    onClick = { currentPage = pIdx }
+                                    onClick = { currentPage = pIdx; if (isContinuousScroll) scope.launch { continuousListState.scrollToItem(pIdx) } }
                                 )
                             }
                         }
@@ -436,6 +495,65 @@ private fun ViewerThumbCell(
                 .fillMaxWidth()
                 .padding(vertical = 1.dp),
             textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+    }
+}
+
+
+@Composable
+private fun ContinuousPdfPageItem(
+    pdfUri: Uri,
+    pageIndex: Int,
+    readingMode: Int
+) {
+    val context = LocalContext.current
+    var bmp by remember(pdfUri, pageIndex, readingMode) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(pdfUri, pageIndex, readingMode) {
+        bmp = withContext(Dispatchers.IO) {
+            DocumentStudioEngine.renderPdfPageBitmap(
+                context = context,
+                pdfUri = pdfUri,
+                pageIndex = pageIndex,
+                targetWidthPx = 1200,
+                readingMode = readingMode
+            )
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 420.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF141923)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp!!.asImageBitmap(),
+                contentDescription = "صفحة ${pageIndex + 1}",
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier.fillMaxWidth()
+            )
+        } else {
+            CircularProgressIndicator(
+                color = BrandBlue,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(28.dp)
+            )
+        }
+        Text(
+            text = "${pageIndex + 1}",
+            color = Color.White,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(6.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0x99000000))
+                .padding(horizontal = 6.dp, vertical = 2.dp)
         )
     }
 }

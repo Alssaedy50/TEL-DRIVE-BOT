@@ -32,6 +32,7 @@ import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.lifecycle.lifecycleScope
+import com.alssaedy.teledrive.studio.DocumentStudioEngine
 import com.alssaedy.teledrive.studio.DocumentStudioScreen
 import com.alssaedy.teledrive.studio.DocumentViewerDialog
 import com.alssaedy.teledrive.study.StudyAssistantDialog
@@ -57,6 +58,7 @@ class MainActivity : ComponentActivity() {
     private val sharedStudioImages = mutableStateOf<List<Uri>>(emptyList())
     private val openStudioRequested = mutableStateOf(false)
     private val openStudyRequested = mutableStateOf(false)
+    private val externalViewerPdf = mutableStateOf<Pair<Uri, String>?>(null)
     private val browserController: SmartBrowserStateHolder by lazy { SmartBrowserStateHolder(applicationContext) }
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -110,15 +112,32 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (!state.isSignedIn) {
+                        Box(modifier = Modifier.fillMaxSize()) {
                         SignInScreen(
                             isFirebaseConfigured = state.isFirebaseConfigured,
                             isBusy = state.isBusy,
                             onGoogleSignIn = { startGoogleSignIn() },
                             onPreviewMode = { viewModel.enterPreviewMode() }
                         )
+                        externalViewerPdf.value?.let { (pdfUri, pdfTitle) ->
+                            DocumentViewerDialog(
+                                pdfUri = pdfUri,
+                                title = pdfTitle,
+                                onDismiss = { externalViewerPdf.value = null },
+                                onMessage = viewModel::showMessage
+                            )
+                        }
+                        }
                     } else {
                         var activeTab by rememberSaveable { mutableIntStateOf(0) }
                         var activePdfViewer by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+                        val extPdf by externalViewerPdf
+                        LaunchedEffect(extPdf) {
+                            if (extPdf != null) {
+                                activePdfViewer = extPdf
+                                externalViewerPdf.value = null
+                            }
+                        }
                         var pendingEditPdfUri by remember { mutableStateOf<Uri?>(null) }
                         Box(modifier = Modifier.fillMaxSize()) {
                         Scaffold(
@@ -375,6 +394,22 @@ class MainActivity : ComponentActivity() {
                         viewModel.showMessage("تعذّر إتمام الجلسة: ${e.localizedMessage ?: "حاول مجدداً"}")
                     }
                 }
+                return
+            }
+        }
+
+        if (intent.action == Intent.ACTION_VIEW && data != null) {
+            val mime = (intent.type ?: runCatching { contentResolver.getType(data) }.getOrNull()).orEmpty()
+            val isPdf = mime.equals("application/pdf", ignoreCase = true) ||
+                data.toString().lowercase().endsWith(".pdf")
+            if (isPdf) {
+                runCatching {
+                    contentResolver.takePersistableUriPermission(data, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val name = runCatching { DocumentStudioEngine.queryFileMeta(this, data).first }
+                    .getOrDefault("مستند PDF")
+                    .ifBlank { "مستند PDF" }
+                externalViewerPdf.value = data to name
                 return
             }
         }
