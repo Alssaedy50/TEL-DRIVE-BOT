@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,6 +26,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -582,7 +585,7 @@ private fun StudyScheduleTab(
             item {
                 RefinedCard {
                     Text(
-                        "لا توجد مواعيد حالياً في هذا التصنيف. اربط حسابك الشخصي واختر القنوات من تبويب «القنوات والمفاتيح»، أو استخدم «تحليل نص/صورة/PDF» و«إضافة موعد يدوي».",
+                        "لا توجد مواعيد حالياً في هذا التصنيف. اربط حسابك الشخصي واختر القنوات من تبويب «الإعداد»، أو استخدم «تحليل نص/صورة/PDF» و«إضافة موعد يدوي».",
                         color = TextMuted,
                         fontSize = 12.5.sp
                     )
@@ -724,14 +727,90 @@ private fun MedbotBridgeTab(
         }
 
         item {
+            var showAdvancedFwd by remember { mutableStateOf(false) }
+            if (showAdvancedFwd) {
+                AlertDialog(
+                    onDismissRequest = { showAdvancedFwd = false },
+                    containerColor = CardDark,
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(19.dp))
+                            Text("إعدادات التحويل المتقدمة", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                        }
+                    },
+                    text = {
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                StudyTextField(minConf, { minConf = it }, "حد الثقة", Modifier.weight(1f), KeyboardType.Decimal, forceLtr = true)
+                                StudyTextField(delaySec, { delaySec = it }, "المهلة (ث)", Modifier.weight(1f), KeyboardType.Number, forceLtr = true)
+                            }
+                            Text("الوسائط المسموحة:", color = TextSecondary, fontSize = 12.sp)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(selected = incVideo, onClick = { incVideo = !incVideo }, label = { Text("فيديو", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                                FilterChip(selected = incAudio, onClick = { incAudio = !incAudio }, label = { Text("صوت", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                                FilterChip(selected = incPhoto, onClick = { incPhoto = !incPhoto }, label = { Text("صور", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(selected = incDoc, onClick = { incDoc = !incDoc }, label = { Text("ملفات", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                                FilterChip(selected = incLink, onClick = { incLink = !incLink }, label = { Text("روابط", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                            }
+                            StudyTextField(excludeRules, { excludeRules = it }, "قواعد الاستبعاد", maxLines = 4)
+                            StudyTextField(blockedKw, { blockedKw = it }, "كلمات محظورة (بفاصلة)")
+                            if (state.studyChannels.isNotEmpty()) {
+                                Text("قنوات التحويل (${sourceChannelIds.size}):", color = TextSecondary, fontSize = 12.sp)
+                                state.studyChannels.forEach { ch ->
+                                    val checked = sourceChannelIds.contains(ch.id)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                if (checked) sourceChannelIds.remove(ch.id) else sourceChannelIds.add(ch.id)
+                                            }
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { on ->
+                                                if (on && !sourceChannelIds.contains(ch.id)) sourceChannelIds.add(ch.id)
+                                                else if (!on) sourceChannelIds.remove(ch.id)
+                                            }
+                                        )
+                                        Text(ch.title, color = TextPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showAdvancedFwd = false }) {
+                            Text("تم", color = BrandBlue, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                )
+            }
+
             RefinedCard {
-                Text("إعدادات التحويل", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("إعدادات التحويل", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    IconButton(onClick = { showAdvancedFwd = true }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.Tune, contentDescription = "إعدادات متقدمة", tint = BrandBlue, modifier = Modifier.size(19.dp))
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
                 SwitchRow("تفعيل التحويل الذكي", enabled) { enabled = it }
                 SwitchRow("وضع المعاينة الآمن (Dry Run)", dryRun) { dryRun = it }
                 SwitchRow("إرسال ترويسة #سياق لـ MEDBOT", sendContext) { sendContext = it }
 
-                StudyTextField(target, { target = it }, "وجهة التحويل (@Bot أو -100... لقناة /connect_input)")
+                Spacer(Modifier.height(6.dp))
+                StudyTextField(target, { target = it }, "وجهة التحويل (@Bot أو -100...)", forceLtr = true)
                 if (isTargetConflict) {
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -741,58 +820,6 @@ private fun MedbotBridgeTab(
                         fontWeight = FontWeight.Medium
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    StudyTextField(minConf, { minConf = it }, "حد الثقة (0.85)", Modifier.weight(1f), KeyboardType.Decimal)
-                    StudyTextField(delaySec, { delaySec = it }, "المهلة (ثانية)", Modifier.weight(1f), KeyboardType.Number)
-                }
-
-                Spacer(Modifier.height(8.dp))
-                Text("الوسائط المسموحة:", color = TextSecondary, fontSize = 12.sp)
-                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = incVideo, onClick = { incVideo = !incVideo }, label = { Text("فيديو", fontSize = 11.sp) })
-                    FilterChip(selected = incAudio, onClick = { incAudio = !incAudio }, label = { Text("صوت", fontSize = 11.sp) })
-                    FilterChip(selected = incPhoto, onClick = { incPhoto = !incPhoto }, label = { Text("صور", fontSize = 11.sp) })
-                    FilterChip(selected = incDoc, onClick = { incDoc = !incDoc }, label = { Text("ملفات", fontSize = 11.sp) })
-                    FilterChip(selected = incLink, onClick = { incLink = !incLink }, label = { Text("روابط", fontSize = 11.sp) })
-                }
-
-                if (state.studyChannels.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        if (sourceChannelIds.isEmpty()) "قنوات التحويل (اختياري — تُستخدم القنوات المراقبة حالياً: ${state.studyHealth.monitoredCount})"
-                        else "قنوات التحويل المحددة (${sourceChannelIds.size}):",
-                        color = TextSecondary,
-                        fontSize = 12.sp
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    state.studyChannels.forEach { ch ->
-                        val checked = sourceChannelIds.contains(ch.id)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    if (checked) sourceChannelIds.remove(ch.id) else sourceChannelIds.add(ch.id)
-                                }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = { on ->
-                                    if (on && !sourceChannelIds.contains(ch.id)) sourceChannelIds.add(ch.id)
-                                    else if (!on) sourceChannelIds.remove(ch.id)
-                                }
-                            )
-                            Text(ch.title, color = TextPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-                StudyTextField(excludeRules, { excludeRules = it }, "قواعد الاستبعاد (ما لا يجب إضافته)", maxLines = 4)
-                Spacer(Modifier.height(8.dp))
-                StudyTextField(blockedKw, { blockedKw = it }, "كلمات محظورة للاستبعاد الفوري (بفاصلة)")
                 Spacer(Modifier.height(10.dp))
 
                 Button(
@@ -1078,12 +1105,37 @@ private fun StudySetupTab(
                     containerColor = CardDark,
                     title = { Text("تعديل المفاتيح", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            StudyTextField(apiId, { apiId = it }, "Telegram API ID", keyboardType = KeyboardType.Number)
-                            StudyTextField(apiHash, { apiHash = it }, "Telegram API Hash", isSecret = true)
-                            StudyTextField(geminiKey, { geminiKey = it }, "Gemini Key", isSecret = true)
-                            StudyTextField(groqKey, { groqKey = it }, "Groq Key", isSecret = true)
-                            StudyTextField(openrouterKey, { openrouterKey = it }, "OpenRouter Key", isSecret = true)
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            StudyTextField(apiId, { apiId = it }, "Telegram API ID", keyboardType = KeyboardType.Number, forceLtr = true)
+                            StudyTextField(apiHash, { apiHash = it }, "Telegram API Hash", isSecret = true, forceLtr = true)
+                            StudyTextField(geminiKey, { geminiKey = it }, "Gemini Key", isSecret = true, forceLtr = true)
+                            StudyTextField(groqKey, { groqKey = it }, "Groq Key", isSecret = true, forceLtr = true)
+                            StudyTextField(openrouterKey, { openrouterKey = it }, "OpenRouter Key", isSecret = true, forceLtr = true)
+                            val savedList = listOf(
+                                Triple("telegram_api_hash", "TG API", state.studyHealth.hasMtproto),
+                                Triple("gemini", "Gemini", state.studyHealth.hasGemini),
+                                Triple("groq", "Groq", state.studyHealth.hasGroq),
+                                Triple("openrouter", "OpenRouter", state.studyHealth.hasOpenrouter)
+                            ).filter { it.third }
+                            if (savedList.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text("حذف مفتاح محفوظ:", color = TextMuted, fontSize = 11.sp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    savedList.forEach { (kId, kLbl, _) ->
+                                        AssistChip(
+                                            onClick = { onDeleteKey(kId, kLbl) },
+                                            enabled = !state.studyBusy,
+                                            label = { Text("حذف $kLbl", fontSize = 10.5.sp, color = StatusRed) }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     },
                     confirmButton = {
@@ -1119,49 +1171,98 @@ private fun StudySetupTab(
                         Icon(Icons.Rounded.Edit, contentDescription = "تعديل", tint = BrandBlue, modifier = Modifier.size(18.dp))
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    KeyChip("Gemini", state.studyHealth.hasGemini, !state.studyBusy) { onDeleteKey("gemini", "Gemini") }
-                    KeyChip("Groq", state.studyHealth.hasGroq, !state.studyBusy) { onDeleteKey("groq", "Groq") }
-                    KeyChip("OpenRouter", state.studyHealth.hasOpenrouter, !state.studyBusy) { onDeleteKey("openrouter", "OpenRouter") }
-                    KeyChip("TG Hash", state.studyHealth.hasMtproto, !state.studyBusy) { onDeleteKey("telegram_api_hash", "Telegram Hash") }
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        KeyStatusPill("TG API", state.studyHealth.hasMtproto, Modifier.weight(1f))
+                        KeyStatusPill("Gemini", state.studyHealth.hasGemini, Modifier.weight(1f))
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        KeyStatusPill("Groq", state.studyHealth.hasGroq, Modifier.weight(1f))
+                        KeyStatusPill("OpenRouter", state.studyHealth.hasOpenrouter, Modifier.weight(1f))
+                    }
                 }
             }
         }
 
         item {
             var showTgLoginDialog by remember { mutableStateOf(false) }
+            LaunchedEffect(state.studyHealth.telegramAuthorized) {
+                if (state.studyHealth.telegramAuthorized && showTgLoginDialog) {
+                    showTgLoginDialog = false
+                }
+            }
             if (showTgLoginDialog) {
+                val hasMtproto = state.studyHealth.hasMtproto
+                val canSend = !state.studyBusy && hasMtproto && phone.trim().length >= 8
                 AlertDialog(
-                    onDismissRequest = { showTgLoginDialog = false },
+                    onDismissRequest = { if (!state.studyBusy) showTgLoginDialog = false },
                     containerColor = CardDark,
                     title = { Text("ربط تليجرام", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            StudyTextField(phone, { phone = it }, "الهاتف (+967...)", keyboardType = KeyboardType.Phone)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!hasMtproto) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = StatusAmber.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.5f))
+                                ) {
+                                    Text(
+                                        text = "احفظ Telegram API ID و API Hash أولاً من بطاقة «المفاتيح» قبل طلب الرمز.",
+                                        color = StatusAmber,
+                                        fontSize = 11.5.sp,
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                }
+                            }
+                            StudyTextField(phone, { phone = it }, "الهاتف (+967...)", keyboardType = KeyboardType.Phone, forceLtr = true)
                             OutlinedButton(
                                 onClick = { onSendCode(phone.trim()) },
-                                enabled = !state.studyBusy && phone.trim().length >= 8,
+                                enabled = canSend,
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("إرسال الرمز", color = BrandBlue, fontSize = 12.sp) }
-                            StudyTextField(code, { code = it }, "رمز التحقق", keyboardType = KeyboardType.Number)
-                            StudyTextField(pwd2fa, { pwd2fa = it }, "كلمة المرور (اختياري)", isSecret = true)
+                            ) {
+                                if (state.studyBusy) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = BrandBlue)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("جارٍ الإرسال (~15 ث)...", color = TextMuted, fontSize = 12.sp)
+                                } else {
+                                    Text(
+                                        if (state.tgCodeSent) "إعادة إرسال الرمز" else "إرسال الرمز",
+                                        color = if (canSend) BrandBlue else TextMuted,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            if (!state.tgAuthStatusAr.isNullOrBlank()) {
+                                val stColor = if (state.tgAuthError) StatusRed else StatusGreen
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = stColor.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, stColor.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = state.tgAuthStatusAr,
+                                        color = stColor,
+                                        fontSize = 11.5.sp,
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                }
+                            }
+                            StudyTextField(code, { code = it }, "رمز التحقق", keyboardType = KeyboardType.Number, forceLtr = true)
+                            StudyTextField(pwd2fa, { pwd2fa = it }, "كلمة المرور 2FA (اختياري)", isSecret = true, forceLtr = true)
                         }
                     },
                     confirmButton = {
+                        val canVerify = !state.studyBusy && hasMtproto && phone.isNotBlank() && code.isNotBlank()
                         TextButton(
-                            onClick = {
-                                onVerifyCode(phone.trim(), code.trim(), pwd2fa.takeIf { it.isNotBlank() })
-                                showTgLoginDialog = false
-                            },
-                            enabled = !state.studyBusy && phone.isNotBlank() && code.isNotBlank()
-                        ) { Text("تأكيد", color = StatusGreen, fontWeight = FontWeight.Bold) }
+                            onClick = { onVerifyCode(phone.trim(), code.trim(), pwd2fa.takeIf { it.isNotBlank() }) },
+                            enabled = canVerify
+                        ) { Text("تأكيد", color = if (canVerify) StatusGreen else TextMuted, fontWeight = FontWeight.Bold) }
                     },
                     dismissButton = {
-                        TextButton(onClick = { showTgLoginDialog = false }) { Text("إلغاء", color = TextMuted) }
+                        TextButton(onClick = { showTgLoginDialog = false }) { Text("إغلاق", color = TextMuted) }
                     }
                 )
             }
@@ -1291,6 +1392,30 @@ private fun StudySetupTab(
 }
 
 @Composable
+private fun KeyStatusPill(label: String, saved: Boolean, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = if (saved) StatusGreen.copy(alpha = 0.14f) else CardElevated,
+        border = BorderStroke(1.dp, if (saved) StatusGreen.copy(alpha = 0.45f) else CardBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(label, color = if (saved) StatusGreen else TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Icon(
+                if (saved) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                contentDescription = null,
+                tint = if (saved) StatusGreen else TextMuted,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun KeyChip(label: String, saved: Boolean, enabled: Boolean, onDelete: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(999.dp),
@@ -1348,27 +1473,37 @@ private fun StudyTextField(
     modifier: Modifier = Modifier.fillMaxWidth(),
     keyboardType: KeyboardType = KeyboardType.Text,
     isSecret: Boolean = false,
-    maxLines: Int = 1
+    maxLines: Int = 1,
+    forceLtr: Boolean = false
 ) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text(label, fontSize = 11.5.sp) },
-        maxLines = maxLines,
-        singleLine = maxLines == 1,
-        visualTransformation = if (isSecret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-        shape = RoundedCornerShape(10.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = AccentPillBorder,
-            unfocusedBorderColor = CardBorder,
-            focusedContainerColor = CardElevated,
-            unfocusedContainerColor = CardElevated,
-            focusedTextColor = TextPrimary,
-            unfocusedTextColor = TextPrimary
-        ),
-        modifier = modifier
-    )
+    val content: @Composable () -> Unit = {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(label, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            maxLines = maxLines,
+            singleLine = maxLines == 1,
+            visualTransformation = if (isSecret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            shape = RoundedCornerShape(10.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = AccentPillBorder,
+                unfocusedBorderColor = CardBorder,
+                focusedContainerColor = CardElevated,
+                unfocusedContainerColor = CardElevated,
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary
+            ),
+            modifier = modifier
+        )
+    }
+    if (forceLtr) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            content()
+        }
+    } else {
+        content()
+    }
 }
 
 private fun eventTypeLabel(t: String): String = when (t) {
@@ -1399,7 +1534,7 @@ private fun forwardStatusColor(s: String): Color = when (s) {
 private fun taskActionLabel(a: String): String = when (a) {
     "send_code" -> "إرسال رمز تليجرام"
     "verify_code" -> "تأكيد دخول تليجرام"
-    "refresh_channels" -> "تحديث قائمة القنوات"
+    "list_channels", "refresh_channels" -> "تحديث قائمة القنوات"
     "sync_events" -> "مزامنة المواعيد"
     "forward_run" -> "فحص وتحويل لـ MEDBOT"
     "forward_one" -> "تحويل يدوي لـ MEDBOT"

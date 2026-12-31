@@ -23,7 +23,7 @@ on:
     - cron: '*/5 * * * *'
 
 concurrency:
-  group: naqel-cloud-worker
+  group: ${{ inputs.study_task_id != '' && 'naqel-study-worker' || 'naqel-cloud-worker' }}
   cancel-in-progress: false
 
 jobs:
@@ -58,7 +58,7 @@ jobs:
           cache-dependency-path: cloud-engine/package-lock.json
 
       - name: Install yt-dlp, Deno EJS runtime, PO Token provider, and verify ffmpeg
-        if: steps.secrets_check.outputs.ready == 'true'
+        if: steps.secrets_check.outputs.ready == 'true' && inputs.study_task_id == ''
         run: |
           if ! command -v ffmpeg >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
@@ -78,7 +78,7 @@ jobs:
           "$HOME/.local/bin/yt-dlp" --version || yt-dlp --version
 
       - name: Start bgutil PO Token HTTP server (port 4416)
-        if: steps.secrets_check.outputs.ready == 'true'
+        if: steps.secrets_check.outputs.ready == 'true' && inputs.study_task_id == ''
         continue-on-error: true
         run: |
           git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /tmp/bgutil-pot || exit 0

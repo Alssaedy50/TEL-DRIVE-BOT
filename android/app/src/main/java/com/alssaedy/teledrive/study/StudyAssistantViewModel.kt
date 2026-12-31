@@ -34,6 +34,9 @@ data class StudyAssistantUiState(
     val studyForwardTestResult: StudyForwardTestResult? = null,
     val studyAlarmSettings: StudyAlarmSettings = StudyAlarmSettings(),
     val studyTasks: List<StudyTaskItem> = emptyList(),
+    val tgAuthStatusAr: String? = null,
+    val tgAuthError: Boolean = false,
+    val tgCodeSent: Boolean = false,
     val messageAr: String? = null
 )
 
@@ -179,7 +182,7 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
         val taskId = resp.optString("taskId", "")
         if (!queued || taskId.isBlank()) return successLabel
 
-        repeat(25) {
+        repeat(40) {
             delay(3000)
             val tResp = runCatching { api.getStudyTask(taskId) }.getOrNull() ?: return@repeat
             val task = tResp.optJSONObject("task") ?: return@repeat
@@ -407,29 +410,98 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    private fun normalizePhone(raw: String): String {
+        val cleaned = raw.replace(Regex("[\\s\\-()]+"), "").trim()
+        if (cleaned.isEmpty()) return ""
+        if (cleaned.startsWith("00")) return "+" + cleaned.drop(2)
+        return if (cleaned.startsWith("+")) cleaned else "+$cleaned"
+    }
+
     fun sendStudyTgCode(phone: String) {
-        _state.update { it.copy(studyBusy = true) }
+        val normalized = normalizePhone(phone)
+        if (normalized.length < 8) {
+            val errMsg = "أدخل رقم الهاتف مع رمز الدولة (مثل +967...)."
+            _state.update { it.copy(tgAuthStatusAr = errMsg, tgAuthError = true, messageAr = errMsg) }
+            return
+        }
+        _state.update {
+            it.copy(
+                studyBusy = true,
+                tgAuthStatusAr = "جارٍ إرسال رمز التحقق إلى $normalized...",
+                tgAuthError = false
+            )
+        }
         viewModelScope.launch {
             runCatching {
-                val resp = api.sendStudyTgCode(phone)
+                val resp = api.sendStudyTgCode(normalized)
                 val msg = awaitStudyTaskIfQueued(resp, "تم إرسال رمز التحقق إلى حسابك في تليجرام ✓")
-                _state.update { it.copy(studyBusy = false, messageAr = msg) }
+                val tasks = runCatching { api.getStudyTasks() }.getOrDefault(_state.value.studyTasks)
+                _state.update {
+                    it.copy(
+                        studyBusy = false,
+                        studyTasks = tasks,
+                        tgCodeSent = true,
+                        tgAuthStatusAr = msg,
+                        tgAuthError = false,
+                        messageAr = msg
+                    )
+                }
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر إرسال الرمز.") }
+                val msg = (err as? ApiException)?.messageAr ?: "تعذّر إرسال الرمز."
+                val tasks = runCatching { api.getStudyTasks() }.getOrDefault(_state.value.studyTasks)
+                _state.update {
+                    it.copy(
+                        studyBusy = false,
+                        studyTasks = tasks,
+                        tgAuthStatusAr = msg,
+                        tgAuthError = true,
+                        messageAr = msg
+                    )
+                }
             }
         }
     }
 
     fun verifyStudyTgCode(phone: String, code: String, password: String?) {
-        _state.update { it.copy(studyBusy = true) }
+        val normalized = normalizePhone(phone)
+        val cleanCode = code.replace(Regex("\\s+"), "").trim()
+        if (normalized.length < 8 || cleanCode.isEmpty()) {
+            val errMsg = "أدخل رقم الهاتف ورمز التحقق."
+            _state.update { it.copy(tgAuthStatusAr = errMsg, tgAuthError = true, messageAr = errMsg) }
+            return
+        }
+        _state.update {
+            it.copy(
+                studyBusy = true,
+                tgAuthStatusAr = "جارٍ التحقق من الرمز وتأمين الجلسة...",
+                tgAuthError = false
+            )
+        }
         viewModelScope.launch {
             runCatching {
-                val resp = api.verifyStudyTgCode(phone, code, password)
+                val resp = api.verifyStudyTgCode(normalized, cleanCode, password)
                 val msg = awaitStudyTaskIfQueued(resp, "تم تسجيل الدخول وحفظ الجلسة مشفرة ✓")
-                _state.update { it.copy(studyBusy = false, messageAr = msg) }
+                val needs2fa = msg.contains("2FA")
+                _state.update {
+                    it.copy(
+                        studyBusy = false,
+                        tgCodeSent = needs2fa,
+                        tgAuthStatusAr = msg,
+                        tgAuthError = false,
+                        messageAr = msg
+                    )
+                }
                 refreshStudyAssistant()
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر التحقق من الرمز.") }
+                val msg = (err as? ApiException)?.messageAr ?: "تعذّر التحقق من الرمز."
+                _state.update {
+                    it.copy(
+                        studyBusy = false,
+                        tgAuthStatusAr = msg,
+                        tgAuthError = true,
+                        messageAr = msg
+                    )
+                }
             }
         }
     }

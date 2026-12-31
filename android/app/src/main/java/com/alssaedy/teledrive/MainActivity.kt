@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -151,15 +153,6 @@ class MainActivity : ComponentActivity() {
                         var pendingEditPdfUri by remember { mutableStateOf<Uri?>(null) }
                         Box(modifier = Modifier.fillMaxSize()) {
                         Scaffold(
-                            snackbarHost = {
-                                SnackbarHost(snackbarHostState) { data ->
-                                    Snackbar(
-                                        snackbarData = data,
-                                        containerColor = Color(0xFF1E293B),
-                                        contentColor = Color.White
-                                    )
-                                }
-                            },
                             bottomBar = {
                                 NavigationBar(containerColor = CardDark, tonalElevation = 0.dp) {
                                     val studioJump by openStudioRequested
@@ -344,6 +337,19 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onUploadToDrive = { u, _ -> viewModel.uploadPickedLocalFile(u) },
                                 onMessage = viewModel::showMessage
+                            )
+                        }
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(bottom = 12.dp, start = 12.dp, end = 12.dp)
+                        ) { data ->
+                            Snackbar(
+                                snackbarData = data,
+                                containerColor = Color(0xFF1E293B),
+                                contentColor = Color.White
                             )
                         }
                         }

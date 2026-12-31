@@ -3451,19 +3451,34 @@ export default {
             return jsonResp({ ok: true });
           }
 
+          const normalizeStudyPhone = (raw) => {
+            const cleaned = String(raw || '').replace(/[\s\-()]+/g, '').trim();
+            if (!cleaned) return '';
+            if (cleaned.startsWith('00')) return '+' + cleaned.slice(2);
+            return cleaned.startsWith('+') ? cleaned : '+' + cleaned;
+          };
+
           if (request.method === 'POST' && path === '/api/study/auth/send-code') {
             const body = await request.json().catch(() => ({}));
-            const phone = String(body.phone || '').trim();
-            if (!phone) return jsonResp({ errorAr: 'يرجى إدخال رقم الهاتف مع رمز الدولة.' }, 400);
+            const phone = normalizeStudyPhone(body.phone);
+            if (!phone || phone.length < 8) return jsonResp({ errorAr: 'يرجى إدخال رقم الهاتف مع رمز الدولة (مثل +967...).' }, 400);
+            const cfg = await getEdgeStudyCfg();
+            if (!cfg.telegramApiId || !cfg.telegramApiHashEnc) {
+              return jsonResp({ errorAr: 'احفظ Telegram API ID و API Hash أولاً من بطاقة المفاتيح.' }, 400);
+            }
             return jsonResp(await enqueueStudyTask('send_code', { phone }));
           }
 
           if (request.method === 'POST' && path === '/api/study/auth/verify') {
             const body = await request.json().catch(() => ({}));
-            const phone = String(body.phone || '').trim();
-            const code = String(body.code || '').trim();
+            const phone = normalizeStudyPhone(body.phone);
+            const code = String(body.code || '').replace(/\s+/g, '').trim();
             const pwd = body.password ? String(body.password) : '';
             if (!phone || !code) return jsonResp({ errorAr: 'أدخل رقم الهاتف ورمز التحقق.' }, 400);
+            const cfg = await getEdgeStudyCfg();
+            if (!cfg.telegramApiId || !cfg.telegramApiHashEnc) {
+              return jsonResp({ errorAr: 'احفظ Telegram API ID و API Hash أولاً من بطاقة المفاتيح.' }, 400);
+            }
             const payload = { phone, code };
             if (pwd) payload.passwordEnc = await encryptSecret(pwd, env);
             return jsonResp(await enqueueStudyTask('verify_code', payload));

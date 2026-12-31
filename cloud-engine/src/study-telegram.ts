@@ -173,8 +173,42 @@ class StudyTelegramService {
     }
   }
 
+  private normalizePhone(phone: string): string {
+    const cleaned = String(phone || '').replace(/[\s\-()]+/g, '').trim();
+    if (!cleaned) return '';
+    if (cleaned.startsWith('00')) return '+' + cleaned.slice(2);
+    return cleaned.startsWith('+') ? cleaned : '+' + cleaned;
+  }
+
+  private formatTelegramAuthError(err: any): Error {
+    const raw = String(err?.errorMessage || err?.message || err || '');
+    if (raw.includes('API_ID_INVALID') || raw.includes('API_ID_PUBLISHED_FLOOD')) {
+      return new Error('قيم Telegram API ID أو API Hash غير صالحة — تحقق منها في my.telegram.org.');
+    }
+    if (raw.includes('PHONE_NUMBER_INVALID')) {
+      return new Error('رقم الهاتف غير صالح — تأكد من رمز الدولة (مثل +967...).');
+    }
+    if (raw.includes('PHONE_NUMBER_BANNED')) {
+      return new Error('رقم الهاتف محظور من تليجرام.');
+    }
+    if (raw.includes('PHONE_NUMBER_FLOOD') || raw.includes('FLOOD_WAIT')) {
+      const secs = Number(err?.seconds || raw.match(/FLOOD_WAIT_(\d+)/)?.[1] || 0);
+      return new Error(secs > 0 ? `تقييد مؤقت من تليجرام — انتظر ${secs} ثانية ثم أعد المحاولة.` : 'تقييد مؤقت من تليجرام — انتظر قليلاً ثم أعد المحاولة.');
+    }
+    if (raw.includes('PHONE_CODE_INVALID')) {
+      return new Error('رمز التحقق غير صحيح — أعد التأكد من الأرقام.');
+    }
+    if (raw.includes('PHONE_CODE_EXPIRED')) {
+      return new Error('انتهت صلاحية رمز التحقق — اضغط «إرسال الرمز» لطلب رمز جديد.');
+    }
+    if (raw.includes('PASSWORD_HASH_INVALID')) {
+      return new Error('كلمة مرور التحقق بخطوتين (2FA) غير صحيحة.');
+    }
+    return err instanceof Error ? err : new Error(raw || 'تعذّر الاتصال بتليجرام.');
+  }
+
   public async sendLoginCode(phone: string): Promise<{ status: string; phone?: string }> {
-    const cleanPhone = phone.trim();
+    const cleanPhone = this.normalizePhone(phone);
     if (!cleanPhone) throw new Error('يرجى إدخال رقم الهاتف مع رمز الدولة.');
     const client = await this.getClient();
     if (await client.isUserAuthorized()) {
@@ -183,14 +217,19 @@ class StudyTelegramService {
       return { status: 'already_authorized' };
     }
     const cfg = await getStudyConfig();
-    const sent = (await client.invoke(
-      new Api.auth.SendCode({
-        phoneNumber: cleanPhone,
-        apiId: cfg.telegramApiId!,
-        apiHash: cfg.telegramApiHash,
-        settings: new Api.CodeSettings({}),
-      })
-    )) as Api.auth.SentCode;
+    let sent: Api.auth.SentCode;
+    try {
+      sent = (await client.invoke(
+        new Api.auth.SendCode({
+          phoneNumber: cleanPhone,
+          apiId: cfg.telegramApiId!,
+          apiHash: cfg.telegramApiHash,
+          settings: new Api.CodeSettings({}),
+        })
+      )) as Api.auth.SentCode;
+    } catch (err: any) {
+      throw this.formatTelegramAuthError(err);
+    }
     this.phoneCodeHashes.set(cleanPhone, sent.phoneCodeHash);
     const updatedHashes = { ...(cfg.phoneCodeHashes || {}), [cleanPhone]: sent.phoneCodeHash };
     await updateStudySecrets({ phoneCodeHashes: updatedHashes });
@@ -203,8 +242,8 @@ class StudyTelegramService {
     code: string,
     password?: string | null
   ): Promise<{ status: string }> {
-    const cleanPhone = phone.trim();
-    const cleanCode = code.trim();
+    const cleanPhone = this.normalizePhone(phone);
+    const cleanCode = code.replace(/\s+/g, '').trim();
     const cfg = await getStudyConfig();
     const client = await this.getClient();
     const phoneCodeHash =
@@ -225,11 +264,15 @@ class StudyTelegramService {
       const msg = String(err?.errorMessage || err?.message || '');
       if (msg.includes('SESSION_PASSWORD_NEEDED')) {
         if (!password) return { status: '2fa_required' };
-        const pwdInfo = await client.invoke(new Api.account.GetPassword());
-        const srp = await computeCheck(pwdInfo, password);
-        await client.invoke(new Api.auth.CheckPassword({ password: srp }));
+        try {
+          const pwdInfo = await client.invoke(new Api.account.GetPassword());
+          const srp = await computeCheck(pwdInfo, password);
+          await client.invoke(new Api.auth.CheckPassword({ password: srp }));
+        } catch (pwdErr: any) {
+          throw this.formatTelegramAuthError(pwdErr);
+        }
       } else {
-        throw err;
+        throw this.formatTelegramAuthError(err);
       }
     }
 
