@@ -32,14 +32,41 @@ export interface MonitoredChannel {
   username: string | null;
 }
 
+export interface CachedStudyChannel {
+  id: string;
+  title: string;
+  username: string | null;
+  isPrivate: boolean;
+  isMonitored: boolean;
+}
+
+export interface StudyTask {
+  id: string;
+  action: 'send_code' | 'verify_code' | 'list_channels' | 'sync_events' | 'forward_run';
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  payload?: {
+    phone?: string;
+    code?: string;
+    passwordEnc?: string;
+    limit?: number;
+    force?: boolean;
+  };
+  result?: Record<string, unknown> | null;
+  errorAr?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface StudySecretsConfig {
   telegramApiId: number | null;
   telegramApiHash: string;
   telegramSession: string;
+  phoneCodeHashes: Record<string, string>;
   geminiApiKey: string;
   groqApiKey: string;
   openrouterApiKey: string;
   monitoredChannels: MonitoredChannel[];
+  cachedChannels: CachedStudyChannel[];
   lastScannedMsgIds: Record<string, number>;
   lastForwardedMsgIds: Record<string, number>;
   lastAiProvider: string;
@@ -123,6 +150,7 @@ const FORWARD_CFG_DOC = () => getDb().collection('study_assistant').doc('forward
 const EVENTS_COL = () => getDb().collection('study_events');
 const FORWARDED_COL = () => getDb().collection('study_forwarded_messages');
 const FORWARD_LOGS_COL = () => getDb().collection('study_forward_logs');
+const TASKS_COL = () => getDb().collection('study_tasks');
 
 function safeDecrypt(enc: unknown): string {
   if (typeof enc !== 'string' || !enc) return '';
@@ -137,14 +165,26 @@ export async function getStudyConfig(): Promise<StudySecretsConfig> {
   const snap = await CONFIG_DOC().get();
   const data = snap.exists ? snap.data() || {} : {};
   const apiIdNum = Number(data.telegramApiId || 0);
+  const hashesRaw = safeDecrypt(data.phoneCodeHashesEnc);
+  let phoneCodeHashes: Record<string, string> = {};
+  if (hashesRaw) {
+    try {
+      const parsed = JSON.parse(hashesRaw);
+      if (parsed && typeof parsed === 'object') phoneCodeHashes = parsed;
+    } catch {
+      phoneCodeHashes = {};
+    }
+  }
   return {
     telegramApiId: Number.isFinite(apiIdNum) && apiIdNum > 0 ? apiIdNum : null,
     telegramApiHash: safeDecrypt(data.telegramApiHashEnc),
     telegramSession: safeDecrypt(data.telegramSessionEnc),
+    phoneCodeHashes,
     geminiApiKey: safeDecrypt(data.geminiApiKeyEnc),
     groqApiKey: safeDecrypt(data.groqApiKeyEnc),
     openrouterApiKey: safeDecrypt(data.openrouterApiKeyEnc),
     monitoredChannels: Array.isArray(data.monitoredChannels) ? data.monitoredChannels : [],
+    cachedChannels: Array.isArray(data.cachedChannels) ? data.cachedChannels : [],
     lastScannedMsgIds:
       data.lastScannedMsgIds && typeof data.lastScannedMsgIds === 'object'
         ? data.lastScannedMsgIds
@@ -164,10 +204,12 @@ export async function updateStudySecrets(patch: {
   telegramApiId?: number | null;
   telegramApiHash?: string;
   telegramSession?: string;
+  phoneCodeHashes?: Record<string, string>;
   geminiApiKey?: string;
   groqApiKey?: string;
   openrouterApiKey?: string;
   monitoredChannels?: MonitoredChannel[];
+  cachedChannels?: CachedStudyChannel[];
   lastAiProvider?: string;
   lastAiModel?: string;
   lastAiStatus?: string;
@@ -183,6 +225,9 @@ export async function updateStudySecrets(patch: {
       ? encryptSecret(patch.telegramSession)
       : '';
   }
+  if (patch.phoneCodeHashes !== undefined) {
+    payload.phoneCodeHashesEnc = encryptSecret(JSON.stringify(patch.phoneCodeHashes));
+  }
   if (patch.geminiApiKey !== undefined && patch.geminiApiKey.trim()) {
     payload.geminiApiKeyEnc = encryptSecret(patch.geminiApiKey.trim());
   }
@@ -195,12 +240,37 @@ export async function updateStudySecrets(patch: {
   if (patch.monitoredChannels !== undefined) {
     payload.monitoredChannels = patch.monitoredChannels;
   }
+  if (patch.cachedChannels !== undefined) {
+    payload.cachedChannels = patch.cachedChannels;
+  }
   if (patch.lastAiProvider !== undefined) payload.lastAiProvider = patch.lastAiProvider;
   if (patch.lastAiModel !== undefined) payload.lastAiModel = patch.lastAiModel;
   if (patch.lastAiStatus !== undefined) payload.lastAiStatus = patch.lastAiStatus;
   if (patch.cooldownUntil !== undefined) payload.cooldownUntil = patch.cooldownUntil;
 
   await CONFIG_DOC().set(payload, { merge: true });
+}
+
+export async function getStudyTask(taskId: string): Promise<StudyTask | null> {
+  const snap = await TASKS_COL().doc(taskId).get();
+  if (!snap.exists) return null;
+  return snap.data() as StudyTask;
+}
+
+export async function listQueuedStudyTasks(limit = 10): Promise<StudyTask[]> {
+  const snap = await TASKS_COL().where('status', '==', 'queued').limit(limit).get();
+  return snap.docs
+    .map((d) => d.data() as StudyTask)
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+}
+
+export async function updateStudyTask(
+  taskId: string,
+  patch: Partial<StudyTask>
+): Promise<void> {
+  await TASKS_COL()
+    .doc(taskId)
+    .set({ ...patch, updatedAt: Date.now() }, { merge: true });
 }
 
 export async function setLastScannedMsgId(channelId: string, msgId: number): Promise<void> {

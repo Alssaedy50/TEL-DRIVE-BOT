@@ -2,6 +2,7 @@ import { Api, TelegramClient } from 'telegram';
 import { NewMessage, NewMessageEvent } from 'telegram/events/index.js';
 import { computeCheck } from 'telegram/Password.js';
 import { StringSession } from 'telegram/sessions/index.js';
+import { decryptSecret } from './crypto.js';
 import {
   AiKeys,
   analyzeStudyContent,
@@ -13,13 +14,17 @@ import {
   ForwardConfig,
   getForwardConfig,
   getStudyConfig,
+  getStudyTask,
   isMsgForwarded,
+  listQueuedStudyTasks,
   markMsgForwarded,
   MonitoredChannel,
   saveStudyEvent,
   setLastForwardedMsgId,
   setLastScannedMsgId,
+  StudyTask,
   updateStudySecrets,
+  updateStudyTask,
 } from './study-store.js';
 
 const MAX_INSPECT_BYTES = 15 * 1024 * 1024; // 15 MB for inline PDF/image inspection
@@ -185,6 +190,8 @@ class StudyTelegramService {
       })
     )) as Api.auth.SentCode;
     this.phoneCodeHashes.set(cleanPhone, sent.phoneCodeHash);
+    const updatedHashes = { ...(cfg.phoneCodeHashes || {}), [cleanPhone]: sent.phoneCodeHash };
+    await updateStudySecrets({ phoneCodeHashes: updatedHashes });
     await this.persistSession();
     return { status: 'code_sent', phone: cleanPhone };
   }
@@ -196,8 +203,10 @@ class StudyTelegramService {
   ): Promise<{ status: string }> {
     const cleanPhone = phone.trim();
     const cleanCode = code.trim();
+    const cfg = await getStudyConfig();
     const client = await this.getClient();
-    const phoneCodeHash = this.phoneCodeHashes.get(cleanPhone);
+    const phoneCodeHash =
+      this.phoneCodeHashes.get(cleanPhone) || cfg.phoneCodeHashes?.[cleanPhone] || '';
     if (!phoneCodeHash && !password) {
       throw new Error('يرجى طلب رمز التحقق أولاً.');
     }
@@ -206,7 +215,7 @@ class StudyTelegramService {
       await client.invoke(
         new Api.auth.SignIn({
           phoneNumber: cleanPhone,
-          phoneCodeHash: phoneCodeHash || '',
+          phoneCodeHash,
           phoneCode: cleanCode,
         })
       );
@@ -223,6 +232,9 @@ class StudyTelegramService {
     }
 
     this.phoneCodeHashes.delete(cleanPhone);
+    const nextHashes = { ...(cfg.phoneCodeHashes || {}) };
+    delete nextHashes[cleanPhone];
+    await updateStudySecrets({ phoneCodeHashes: nextHashes });
     await this.persistSession();
     await this.startRealtimeListener();
     return { status: 'authorized' };
@@ -265,6 +277,7 @@ class StudyTelegramService {
         });
       }
     }
+    await updateStudySecrets({ cachedChannels: out });
     return out;
   }
 
@@ -274,7 +287,8 @@ class StudyTelegramService {
     const chosen: MonitoredChannel[] = all
       .filter((c) => wanted.has(c.id))
       .map((c) => ({ id: c.id, title: c.title, username: c.username }));
-    await updateStudySecrets({ monitoredChannels: chosen });
+    const updatedCached = all.map((c) => ({ ...c, isMonitored: wanted.has(c.id) }));
+    await updateStudySecrets({ monitoredChannels: chosen, cachedChannels: updatedCached });
     await this.startRealtimeListener();
     return chosen;
   }
@@ -1069,6 +1083,67 @@ class StudyTelegramService {
       }
     }
     return summary;
+  }
+
+  public async processPendingStudyTasks(specificTaskId?: string): Promise<number> {
+    const tasks: StudyTask[] = [];
+    if (specificTaskId && specificTaskId.trim()) {
+      const t = await getStudyTask(specificTaskId.trim());
+      if (t && t.status === 'queued') tasks.push(t);
+    }
+    if (tasks.length === 0) {
+      tasks.push(...(await listQueuedStudyTasks(10)));
+    }
+    let processed = 0;
+
+    for (const task of tasks) {
+      processed += 1;
+      await updateStudyTask(task.id, { status: 'running', errorAr: null });
+      try {
+        let result: Record<string, unknown> = {};
+        if (task.action === 'send_code') {
+          result = await this.sendLoginCode(String(task.payload?.phone || ''));
+        } else if (task.action === 'verify_code') {
+          let password: string | null = null;
+          if (task.payload?.passwordEnc) {
+            try {
+              password = decryptSecret(task.payload.passwordEnc);
+            } catch {
+              password = null;
+            }
+          }
+          result = await this.verifyLoginCode(
+            String(task.payload?.phone || ''),
+            String(task.payload?.code || ''),
+            password
+          );
+          // Scrub encrypted password immediately after verification attempt
+          await updateStudyTask(task.id, {
+            payload: { phone: task.payload?.phone || '' },
+          });
+        } else if (task.action === 'list_channels') {
+          const channels = await this.listSubscribedChannels();
+          result = { count: channels.length };
+        } else if (task.action === 'sync_events') {
+          result = await this.syncRecentStudyEvents(
+            Number(task.payload?.limit || 8),
+            Boolean(task.payload?.force)
+          );
+        } else if (task.action === 'forward_run') {
+          result = await this.syncForwardMessages(
+            Number(task.payload?.limit || 15),
+            Boolean(task.payload?.force)
+          );
+        }
+        await updateStudyTask(task.id, { status: 'completed', result, errorAr: null });
+      } catch (err) {
+        await updateStudyTask(task.id, {
+          status: 'failed',
+          errorAr: String((err as Error)?.message || err).slice(0, 300),
+        });
+      }
+    }
+    return processed;
   }
 }
 

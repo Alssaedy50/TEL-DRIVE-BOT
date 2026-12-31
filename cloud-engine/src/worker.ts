@@ -20,6 +20,8 @@ import {
   sendBotText,
 } from './telegram-engine.js';
 import { executeJobDirectly, cancelJobFromTelegram } from './queue.js';
+import { getForwardConfig } from './study-store.js';
+import { studyTelegramService } from './study-telegram.js';
 import { AR } from './arabic-copy.js';
 import type { TransferJob } from './types.js';
 
@@ -32,6 +34,7 @@ const MAX_CONCURRENT_JOBS = Math.max(
   Math.min(4, Number(process.env.WORKER_CONCURRENCY || 2))
 );
 const SPECIFIC_JOB_ID = (process.env.WORKER_JOB_ID || '').trim();
+const SPECIFIC_STUDY_TASK_ID = (process.env.WORKER_STUDY_TASK_ID || '').trim();
 const RAW_TELEGRAM_UPDATE = (process.env.WORKER_TELEGRAM_UPDATE || '').trim();
 const WEBHOOK_MODE = Boolean(RAW_TELEGRAM_UPDATE) || process.env.TELEGRAM_WEBHOOK_MODE === 'true';
 
@@ -250,6 +253,36 @@ async function main(): Promise<void> {
     }
   }
 
+  // Owner-only StudyAlert & MEDBOT-JS smart forwarder (strictly non-blocking for Naqel core jobs)
+  try {
+    const taskCount = await studyTelegramService.processPendingStudyTasks(SPECIFIC_STUDY_TASK_ID);
+    if (taskCount > 0) {
+      console.log(`[Worker] Processed ${taskCount} owner study task(s).`);
+    }
+    // On periodic/scheduled runs (when not handling a single urgent webhook update),
+    // automatically scan new messages if the owner's personal Telegram session is connected.
+    if (!RAW_TELEGRAM_UPDATE && !SPECIFIC_STUDY_TASK_ID && Date.now() < deadline - 60_000) {
+      const studyAuth = await studyTelegramService.isAuthorized();
+      if (studyAuth) {
+        const evRes = await studyTelegramService.syncRecentStudyEvents(8, false);
+        console.log(
+          `[Worker][StudySync] processed=${evRes.processed} extracted=${evRes.extracted} errors=${evRes.errors}`
+        );
+        const fwdCfg = await getForwardConfig();
+        if (fwdCfg.enabled) {
+          const fwdRes = await studyTelegramService.syncForwardMessages(12, false);
+          console.log(
+            `[Worker][MedbotForward] processed=${fwdRes.processed} forwarded=${fwdRes.forwarded} dryRun=${fwdRes.dry_run} review=${fwdRes.review} skipped=${fwdRes.skipped} errors=${fwdRes.errors}`
+          );
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[Worker][Study] Non-fatal error:', (err as Error).message);
+  } finally {
+    await studyTelegramService.resetClient().catch(() => {});
+  }
+
   console.log(
     `[Worker] Completed run. Jobs processed: ${totalProcessed}. Elapsed: ${Math.round(
       (Date.now() - startedAt) / 1000
@@ -262,6 +295,7 @@ async function main(): Promise<void> {
 
 main().catch(async (err) => {
   console.error('[Worker] Fatal error:', err);
+  await studyTelegramService.resetClient().catch(() => {});
   await stopTelegramEngine().catch(() => {});
   process.exit(1);
 });

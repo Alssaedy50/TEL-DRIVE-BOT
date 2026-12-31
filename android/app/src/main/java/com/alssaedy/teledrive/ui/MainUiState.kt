@@ -8,6 +8,13 @@ import com.alssaedy.teledrive.data.DriveFileItem
 import com.alssaedy.teledrive.data.DriveFolder
 import com.alssaedy.teledrive.data.MediaInspectResult
 import com.alssaedy.teledrive.data.TransferJob
+import com.alssaedy.teledrive.study.StudyAlarmSettings
+import com.alssaedy.teledrive.study.StudyChannel
+import com.alssaedy.teledrive.study.StudyEvent
+import com.alssaedy.teledrive.study.StudyForwardConfig
+import com.alssaedy.teledrive.study.StudyForwardLog
+import com.alssaedy.teledrive.study.StudyForwardTestResult
+import com.alssaedy.teledrive.study.StudyHealth
 
 data class MainUiState(
     val isFirebaseConfigured: Boolean = false,
@@ -41,5 +48,13 @@ data class MainUiState(
     val createPlaylistSubfolder: Boolean = true,
     val youtubeCookiesConfigured: Boolean = false,
     val members: List<AllowedMember> = emptyList(),
-    val maxMembers: Int = 50
+    val maxMembers: Int = 50,
+    val studyBusy: Boolean = false,
+    val studyHealth: StudyHealth = StudyHealth(),
+    val studyEvents: List<StudyEvent> = emptyList(),
+    val studyChannels: List<StudyChannel> = emptyList(),
+    val studyForwardConfig: StudyForwardConfig = StudyForwardConfig(),
+    val studyForwardLogs: List<StudyForwardLog> = emptyList(),
+    val studyForwardTestResult: StudyForwardTestResult? = null,
+    val studyAlarmSettings: StudyAlarmSettings = StudyAlarmSettings()
 )

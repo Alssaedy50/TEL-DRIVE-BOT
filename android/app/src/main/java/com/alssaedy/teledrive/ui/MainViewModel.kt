@@ -37,6 +37,7 @@ import com.alssaedy.teledrive.data.MediaInspectResult
 import com.alssaedy.teledrive.data.TransferJob
 import com.alssaedy.teledrive.data.UserSettings
 import com.alssaedy.teledrive.data.YoutubeDirectExtractor
+import com.alssaedy.teledrive.study.*
 import com.alssaedy.teledrive.worker.LocalDownloadWorker
 import com.alssaedy.teledrive.worker.LocalUploadWorker
 import com.google.firebase.FirebaseApp
@@ -1807,6 +1808,245 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 updateDownload = AppUpdateDownloadState(),
                 messageAr = "تم إلغاء تحميل التحديث."
             )
+        }
+    }
+
+    // ==================== Owner-Only StudyAlert & MEDBOT-JS Bridge ====================
+
+    private val studyAlarmStore by lazy { StudyAlarmStore(getApplication()) }
+
+    fun refreshStudyAssistant() {
+        val localSettings = studyAlarmStore.loadSettings()
+        val cachedEvents = studyAlarmStore.loadCachedEvents()
+        _state.update { it.copy(studyAlarmSettings = localSettings, studyEvents = it.studyEvents.ifEmpty { cachedEvents }, studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                val health = api.getStudyHealth()
+                val events = api.getStudyEvents()
+                val channels = api.getStudyChannels()
+                val fwdCfg = api.getStudyForwardConfig()
+                val logs = api.getStudyForwardLogs()
+                studyAlarmStore.saveCachedEvents(events)
+                val scheduled = StudyNotificationHelper.scheduleAllAlarms(getApplication(), events, localSettings)
+                _state.update {
+                    it.copy(
+                        studyHealth = health,
+                        studyEvents = events,
+                        studyChannels = channels,
+                        studyForwardConfig = fwdCfg,
+                        studyForwardLogs = logs,
+                        studyBusy = false
+                    )
+                }
+                if (scheduled < 0) Unit
+            }.onFailure { err ->
+                val msg = (err as? ApiException)?.messageAr ?: "تعذّر تحميل بيانات المساعد الدراسي."
+                _state.update { it.copy(studyBusy = false, messageAr = msg) }
+            }
+        }
+    }
+
+    fun saveStudyAlarmSettings(settings: StudyAlarmSettings) {
+        studyAlarmStore.saveSettings(settings)
+        val count = StudyNotificationHelper.scheduleAllAlarms(getApplication(), _state.value.studyEvents, settings)
+        _state.update {
+            it.copy(
+                studyAlarmSettings = settings,
+                messageAr = if (settings.notificationsEnabled) "تم حفظ المنبهات وجدولة $count تنبيه." else "تم إيقاف المنبهات الدراسية."
+            )
+        }
+    }
+
+    fun sendStudyTestAlarm() {
+        StudyNotificationHelper.sendTestNotification(getApplication())
+        _state.update { it.copy(messageAr = "تم إرسال التنبيه التجريبي ✓") }
+    }
+
+    fun deleteStudyEvent(id: String) {
+        viewModelScope.launch {
+            runCatching {
+                api.deleteStudyEvent(id)
+                val updated = _state.value.studyEvents.filterNot { it.id == id }
+                studyAlarmStore.saveCachedEvents(updated)
+                StudyNotificationHelper.scheduleAllAlarms(getApplication(), updated, _state.value.studyAlarmSettings)
+                _state.update { it.copy(studyEvents = updated, messageAr = "تم حذف الموعد ✓") }
+            }.onFailure { err ->
+                showMessage((err as? ApiException)?.messageAr ?: "تعذّر حذف الموعد.")
+            }
+        }
+    }
+
+    fun saveStudyKeys(apiId: Int?, apiHash: String, gemini: String, groq: String, openrouter: String) {
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.saveStudyConfig(apiId, apiHash, gemini, groq, openrouter)
+                val health = api.getStudyHealth()
+                _state.update { it.copy(studyBusy = false, studyHealth = health, messageAr = "تم حفظ وتشفير المفاتيح في السحابة ✓") }
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر حفظ المفاتيح.") }
+            }
+        }
+    }
+
+    private suspend fun awaitStudyTaskIfQueued(resp: JSONObject, successLabel: String): String {
+        val queued = resp.optBoolean("queued", false)
+        val taskId = resp.optString("taskId", "")
+        if (!queued || taskId.isBlank()) return successLabel
+
+        // Bounded poll (up to ~75s) for GitHub Actions worker completion
+        repeat(25) {
+            delay(3000)
+            val tResp = runCatching { api.getStudyTask(taskId) }.getOrNull() ?: return@repeat
+            val task = tResp.optJSONObject("task") ?: return@repeat
+            when (task.optString("status")) {
+                "completed" -> {
+                    val res = task.optJSONObject("result")
+                    if (res != null) {
+                        val st = res.optString("status")
+                        if (st == "2fa_required") return "أدخل كلمة مرور التحقق بخطوتين (2FA) ثم اضغط تأكيد."
+                        if (res.has("extracted")) {
+                            return "تم فحص ${res.optInt("processed")} رسالة واستخراج ${res.optInt("extracted")} موعد."
+                        }
+                        if (res.has("forwarded")) {
+                            return "فُحصت ${res.optInt("processed")} • حُوِّلت ${res.optInt("forwarded")} • معاينة ${res.optInt("dry_run")} • مراجعة ${res.optInt("review")}."
+                        }
+                    }
+                    return successLabel
+                }
+                "failed" -> {
+                    val err = task.optString("errorAr").ifBlank { "تعذّر تنفيذ المهمة السحابية." }
+                    throw ApiException(err)
+                }
+            }
+        }
+        return "أُرسلت المهمة للعامل السحابي وتعمل في الخلفية الآن — حدّث بعد لحظات."
+    }
+
+    fun sendStudyTgCode(phone: String) {
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                val resp = api.sendStudyTgCode(phone)
+                val msg = awaitStudyTaskIfQueued(resp, "تم إرسال رمز التحقق إلى حسابك في تليجرام ✓")
+                _state.update { it.copy(studyBusy = false, messageAr = msg) }
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر إرسال الرمز.") }
+            }
+        }
+    }
+
+    fun verifyStudyTgCode(phone: String, code: String, password: String?) {
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                val resp = api.verifyStudyTgCode(phone, code, password)
+                val msg = awaitStudyTaskIfQueued(resp, "تم تسجيل الدخول وحفظ الجلسة مشفرة ✓")
+                _state.update { it.copy(studyBusy = false, messageAr = msg) }
+                refreshStudyAssistant()
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر التحقق من الرمز.") }
+            }
+        }
+    }
+
+    fun refreshStudyChannels() {
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                val resp = api.refreshStudyChannels()
+                val msg = awaitStudyTaskIfQueued(resp, "تم تحديث قائمة قنواتك ✓")
+                val channels = api.getStudyChannels()
+                _state.update { it.copy(studyBusy = false, studyChannels = channels, messageAr = msg) }
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر جلب القنوات.") }
+            }
+        }
+    }
+
+    fun saveStudyChannels(ids: List<String>) {
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.selectStudyChannels(ids)
+                val channels = api.getStudyChannels()
+                val health = api.getStudyHealth()
+                _state.update { it.copy(studyBusy = false, studyChannels = channels, studyHealth = health, messageAr = "تم تفعيل مراقبة ${ids.size} قناة ✓") }
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر حفظ القنوات.") }
+            }
+        }
+    }
+
+    fun syncStudyEventsNow() {
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                val resp = api.triggerStudySync()
+                val msg = awaitStudyTaskIfQueued(resp, "اكتملت مزامنة المواعيد ✓")
+                _state.update { it.copy(studyBusy = false, messageAr = msg) }
+                refreshStudyAssistant()
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّرت المزامنة.") }
+            }
+        }
+    }
+
+    fun saveStudyForwardConfig(cfg: StudyForwardConfig) {
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.saveStudyForwardConfig(cfg)
+                val health = api.getStudyHealth()
+                _state.update {
+                    it.copy(
+                        studyBusy = false,
+                        studyForwardConfig = cfg,
+                        studyHealth = health,
+                        messageAr = if (cfg.dryRun) "تم الحفظ في وضع المعاينة الآمن (Dry Run) ✓" else "تم حفظ وتفعيل التحويل الذكي إلى MEDBOT ✓"
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر حفظ الإعدادات.") }
+            }
+        }
+    }
+
+    fun runStudyForwardNow(force: Boolean) {
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                val resp = api.triggerStudyForwardRun(force)
+                val msg = awaitStudyTaskIfQueued(resp, "اكتمل فحص التحويل إلى MEDBOT ✓")
+                _state.update { it.copy(studyBusy = false, messageAr = msg) }
+                refreshStudyAssistant()
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر تشغيل التحويل.") }
+            }
+        }
+    }
+
+    fun testStudyForwardFilter(channel: String, kind: String, fileName: String, text: String, ctxBefore: String, excludeRules: String) {
+        _state.update { it.copy(studyBusy = true, studyForwardTestResult = null) }
+        viewModelScope.launch {
+            runCatching {
+                val res = api.testStudyForwardFilter(channel, kind, fileName, text, ctxBefore, excludeRules)
+                _state.update { it.copy(studyBusy = false, studyForwardTestResult = res) }
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر اختبار الفلتر.") }
+            }
+        }
+    }
+
+    fun clearStudyForwardLogs() {
+        viewModelScope.launch {
+            runCatching {
+                api.clearStudyForwardLogs()
+                val health = api.getStudyHealth()
+                _state.update { it.copy(studyForwardLogs = emptyList(), studyHealth = health, messageAr = "تم مسح سجل التحويل ✓") }
+            }.onFailure { err ->
+                showMessage((err as? ApiException)?.messageAr ?: "تعذّر مسح السجل.")
+            }
         }
     }
 }

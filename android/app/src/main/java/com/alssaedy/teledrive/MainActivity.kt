@@ -34,6 +34,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.lifecycle.lifecycleScope
 import com.alssaedy.teledrive.studio.DocumentStudioScreen
 import com.alssaedy.teledrive.studio.DocumentViewerDialog
+import com.alssaedy.teledrive.study.StudyAssistantDialog
 import com.alssaedy.teledrive.ui.*
 import com.alssaedy.teledrive.ui.theme.AccentPillBg
 import com.alssaedy.teledrive.ui.theme.BrandBlue
@@ -55,6 +56,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
     private val sharedStudioImages = mutableStateOf<List<Uri>>(emptyList())
     private val openStudioRequested = mutableStateOf(false)
+    private val openStudyRequested = mutableStateOf(false)
     private val browserController: SmartBrowserStateHolder by lazy { SmartBrowserStateHolder(applicationContext) }
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -259,10 +261,31 @@ class MainActivity : ComponentActivity() {
                                         onPauseUpdateDownload = viewModel::pauseUpdateDownload,
                                         onResumeUpdateDownload = viewModel::resumeUpdateDownload,
                                         onCancelUpdateDownload = viewModel::cancelUpdateDownload,
+                                        onOpenStudyAssistant = { openStudyRequested.value = true },
                                         onSignOut = viewModel::signOut
                                     )
                                 }
                             }
+                        }
+                        if (openStudyRequested.value && state.profile.isAdmin) {
+                            StudyAssistantDialog(
+                                state = state,
+                                onDismiss = { openStudyRequested.value = false },
+                                onRefresh = viewModel::refreshStudyAssistant,
+                                onSyncEvents = viewModel::syncStudyEventsNow,
+                                onDeleteEvent = viewModel::deleteStudyEvent,
+                                onSaveAlarmSettings = viewModel::saveStudyAlarmSettings,
+                                onTestAlarm = viewModel::sendStudyTestAlarm,
+                                onSaveKeys = viewModel::saveStudyKeys,
+                                onSendTgCode = viewModel::sendStudyTgCode,
+                                onVerifyTgCode = viewModel::verifyStudyTgCode,
+                                onRefreshChannels = viewModel::refreshStudyChannels,
+                                onSaveChannels = viewModel::saveStudyChannels,
+                                onSaveForwardConfig = viewModel::saveStudyForwardConfig,
+                                onRunForwardNow = viewModel::runStudyForwardNow,
+                                onTestForwardFilter = viewModel::testStudyForwardFilter,
+                                onClearForwardLogs = viewModel::clearStudyForwardLogs
+                            )
                         }
                         activePdfViewer?.let { (pdfUri, pdfTitle) ->
                             DocumentViewerDialog(
@@ -322,6 +345,9 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra("open_study_assistant", false)) {
+            openStudyRequested.value = true
+        }
         val data = intent.data
         if (intent.action == Intent.ACTION_VIEW && data?.scheme == "naqel" && data.host == "auth") {
             val err = data.getQueryParameter("error")

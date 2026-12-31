@@ -147,6 +147,104 @@ function isTierError(err: unknown): boolean {
   ].some((tok) => msg.includes(tok));
 }
 
+const discoveryCache = new Map<string, { exp: number; models: string[] }>();
+
+async function discoverGeminiModels(apiKey: string): Promise<string[]> {
+  const key = `gemini:${apiKey.slice(-8)}`;
+  const cached = discoveryCache.get(key);
+  if (cached && cached.exp > Date.now()) return cached.models;
+  try {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+      headers: { 'x-goog-api-key': apiKey.trim() },
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as any;
+    const excluded = ['tts', 'image', 'embedding', 'whisper', 'rerank', 'moderation', 'veo', 'imagen'];
+    const models: string[] = [];
+    for (const m of data?.models || []) {
+      const methods: string[] = m?.supportedGenerationMethods || [];
+      const id = String(m?.name || '').split('/').pop() || '';
+      const low = id.toLowerCase();
+      if (!id || !methods.includes('generateContent')) continue;
+      if (!(low.startsWith('gemini-') || low.startsWith('gemma-'))) continue;
+      if (excluded.some((t) => low.includes(t))) continue;
+      models.push(id);
+    }
+    if (models.length) discoveryCache.set(key, { exp: Date.now() + 300_000, models: models.slice(0, 12) });
+    return models.slice(0, 12);
+  } catch {
+    return [];
+  }
+}
+
+async function discoverGroqModels(apiKey: string): Promise<string[]> {
+  const key = `groq:${apiKey.slice(-8)}`;
+  const cached = discoveryCache.get(key);
+  if (cached && cached.exp > Date.now()) return cached.models;
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { Authorization: `Bearer ${apiKey.trim()}` },
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as any;
+    const excluded = ['whisper', 'canopylabs/orpheus', 'meta-llama/llama-prompt-guard', 'guard'];
+    const models: string[] = [];
+    for (const m of data?.data || []) {
+      const id = String(m?.id || '').trim();
+      const low = id.toLowerCase();
+      if (!id || excluded.some((p) => low.startsWith(p) || low.includes(p))) continue;
+      models.push(id);
+    }
+    if (models.length) discoveryCache.set(key, { exp: Date.now() + 300_000, models: models.slice(0, 12) });
+    return models.slice(0, 12);
+  } catch {
+    return [];
+  }
+}
+
+async function discoverOpenRouterFreeModels(apiKey: string, needVision: boolean): Promise<string[]> {
+  const key = `openrouter:${needVision ? 'vl' : 'txt'}:${apiKey.slice(-8)}`;
+  const cached = discoveryCache.get(key);
+  if (cached && cached.exp > Date.now()) return cached.models;
+  try {
+    const res = await fetch('https://openrouter.ai/api/v1/models', {
+      headers: {
+        Authorization: `Bearer ${apiKey.trim()}`,
+        'HTTP-Referer': 'https://naqel-cloud-engine.app',
+        'X-Title': 'NaqelStudyAI',
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as any;
+    const excluded = ['embedding', 'whisper', 'rerank', 'moderation', 'tts', 'transcribe', 'speech'];
+    const models: string[] = [];
+    for (const m of data?.data || []) {
+      const id = String(m?.id || '').trim();
+      const low = id.toLowerCase();
+      if (!id || excluded.some((t) => low.includes(t))) continue;
+      const inputs: string[] = m?.architecture?.input_modalities || [];
+      if (needVision && !inputs.includes('image')) continue;
+      if (!needVision && inputs.length && !inputs.includes('text')) continue;
+      const pricing = m?.pricing || {};
+      const isFree =
+        low.endsWith(':free') ||
+        (pricing.prompt != null &&
+          pricing.completion != null &&
+          Number.parseFloat(pricing.prompt) === 0 &&
+          Number.parseFloat(pricing.completion) === 0);
+      if (!isFree) continue;
+      models.push(id);
+    }
+    if (models.length) discoveryCache.set(key, { exp: Date.now() + 300_000, models: models.slice(0, 10) });
+    return models.slice(0, 10);
+  } catch {
+    return [];
+  }
+}
+
 async function callGeminiJson(
   apiKey: string,
   prompt: string,
@@ -156,7 +254,7 @@ async function callGeminiJson(
   const isImage = Boolean(fileBytes && mimeType?.startsWith('image/'));
   const isPdf = Boolean(fileBytes && mimeType === 'application/pdf');
   const isAudio = Boolean(fileBytes && mimeType?.startsWith('audio/'));
-  const models = isImage || isPdf || isAudio ? GEMINI_MEDIA_MODELS : GEMINI_TEXT_MODELS;
+  const baseModels = isImage || isPdf || isAudio ? GEMINI_MEDIA_MODELS : GEMINI_TEXT_MODELS;
 
   const parts: Array<Record<string, unknown>> = [{ text: prompt }];
   if (fileBytes && mimeType && (isImage || isPdf || isAudio)) {
@@ -168,58 +266,76 @@ async function callGeminiJson(
     });
   }
 
+  const tried = new Set<string>();
   let lastErr: unknown = null;
-  const now = Date.now();
   const keySuffix = apiKey.slice(-8);
 
-  for (const model of models) {
-    const cacheKey = `${keySuffix}:${model}`;
-    if ((unsupportedCache.get(cacheKey) || 0) > now) continue;
+  const tryList = async (models: string[]) => {
+    const now = Date.now();
+    for (const model of models) {
+      if (tried.has(model)) continue;
+      tried.add(model);
+      const cacheKey = `${keySuffix}:${model}`;
+      if ((unsupportedCache.get(cacheKey) || 0) > now) continue;
 
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 45_000);
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        model
-      )}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 45_000);
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          model
+        )}:generateContent`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey.trim(),
           },
-        }),
-        signal: controller.signal,
-      }).finally(() => clearTimeout(timer));
+          body: JSON.stringify({
+            contents: [{ parts }],
+            generationConfig: {
+              temperature: 0.1,
+              responseMimeType: 'application/json',
+            },
+          }),
+          signal: controller.signal,
+        }).finally(() => clearTimeout(timer));
 
-      if (!res.ok) {
-        const body = (await res.text().catch(() => '')).slice(0, 260);
-        const err = new Error(`HTTP ${res.status}: ${body}`);
-        if (res.status === 403 || res.status === 404 || isTierError(err)) {
-          unsupportedCache.set(cacheKey, now + 3600_000);
+        if (!res.ok) {
+          const body = (await res.text().catch(() => '')).slice(0, 260);
+          const err = new Error(`HTTP ${res.status}: ${body}`);
+          if (res.status === 403 || res.status === 404 || isTierError(err)) {
+            unsupportedCache.set(cacheKey, now + 3600_000);
+          }
+          lastErr = err;
+          continue;
         }
-        lastErr = err;
-        continue;
-      }
 
-      const json = (await res.json()) as any;
-      const text =
-        json?.candidates?.[0]?.content?.parts
-          ?.map((p: any) => (typeof p?.text === 'string' ? p.text : ''))
-          .join('\n') || '';
-      if (!text.trim()) {
-        lastErr = new Error(`Empty response from ${model}`);
-        continue;
+        const json = (await res.json()) as any;
+        const text =
+          json?.candidates?.[0]?.content?.parts
+            ?.map((p: any) => (typeof p?.text === 'string' ? p.text : ''))
+            .join('\n') || '';
+        if (!text.trim()) {
+          lastErr = new Error(`Empty response from ${model}`);
+          continue;
+        }
+        return { data: extractJsonObject(text), model };
+      } catch (err) {
+        if (isTierError(err)) unsupportedCache.set(cacheKey, now + 3600_000);
+        lastErr = err;
       }
-      return { data: extractJsonObject(text), model };
-    } catch (err) {
-      if (isTierError(err)) unsupportedCache.set(cacheKey, now + 3600_000);
-      lastErr = err;
     }
-  }
+    return null;
+  };
+
+  const first = await tryList(baseModels);
+  if (first) return first;
+
+  // Dynamic fallback discovery (matching MEDBOT-JS)
+  const discovered = await discoverGeminiModels(apiKey);
+  const second = await tryList(discovered);
+  if (second) return second;
+
   throw new Error(`Gemini: ${String(lastErr || 'unknown error')}`);
 }
 
@@ -231,7 +347,8 @@ async function callOpenAiCompatJson(
   fileBytes?: Buffer | null,
   mimeType?: string | null,
   extraHeaders?: Record<string, string>,
-  label = 'AI'
+  label = 'AI',
+  discoverFn?: () => Promise<string[]>
 ): Promise<{ data: Record<string, any>; model: string }> {
   const isImage = Boolean(fileBytes && mimeType?.startsWith('image/'));
   const content: unknown =
@@ -254,50 +371,65 @@ async function callOpenAiCompatJson(
     ...(extraHeaders || {}),
   };
 
+  const tried = new Set<string>();
   let lastErr: unknown = null;
-  for (const model of models) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 40_000);
-      const payload: Record<string, unknown> = {
-        model,
-        messages: [{ role: 'user', content }],
-        temperature: 0.1,
-        response_format: { type: 'json_object' },
-      };
-      let res = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      }).finally(() => clearTimeout(timer));
 
-      if (res.status === 400) {
-        const txt = await res.text().catch(() => '');
-        if (txt.includes('response_format')) {
-          delete payload.response_format;
-          const retryCtrl = new AbortController();
-          const retryTimer = setTimeout(() => retryCtrl.abort(), 40_000);
-          res = await fetch(endpoint, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(payload),
-            signal: retryCtrl.signal,
-          }).finally(() => clearTimeout(retryTimer));
-        } else {
-          throw new Error(`HTTP ${res.status}: ${txt.slice(0, 220)}`);
+  const tryList = async (list: string[]) => {
+    for (const model of list) {
+      if (tried.has(model)) continue;
+      tried.add(model);
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 40_000);
+        const payload: Record<string, unknown> = {
+          model,
+          messages: [{ role: 'user', content }],
+          temperature: 0.1,
+          response_format: { type: 'json_object' },
+        };
+        let res = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        }).finally(() => clearTimeout(timer));
+
+        if (res.status === 400) {
+          const txt = await res.text().catch(() => '');
+          if (txt.includes('response_format')) {
+            delete payload.response_format;
+            const retryCtrl = new AbortController();
+            const retryTimer = setTimeout(() => retryCtrl.abort(), 40_000);
+            res = await fetch(endpoint, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(payload),
+              signal: retryCtrl.signal,
+            }).finally(() => clearTimeout(retryTimer));
+          } else {
+            throw new Error(`HTTP ${res.status}: ${txt.slice(0, 220)}`);
+          }
         }
+        if (!res.ok) {
+          const errTxt = (await res.text().catch(() => '')).slice(0, 220);
+          throw new Error(`HTTP ${res.status}: ${errTxt}`);
+        }
+        const json = (await res.json()) as any;
+        const out = String(json?.choices?.[0]?.message?.content || '');
+        return { data: extractJsonObject(out), model };
+      } catch (err) {
+        lastErr = err;
       }
-      if (!res.ok) {
-        const errTxt = (await res.text().catch(() => '')).slice(0, 220);
-        throw new Error(`HTTP ${res.status}: ${errTxt}`);
-      }
-      const json = (await res.json()) as any;
-      const out = String(json?.choices?.[0]?.message?.content || '');
-      return { data: extractJsonObject(out), model };
-    } catch (err) {
-      lastErr = err;
     }
+    return null;
+  };
+
+  const first = await tryList(models);
+  if (first) return first;
+  if (discoverFn) {
+    const discovered = await discoverFn();
+    const second = await tryList(discovered);
+    if (second) return second;
   }
   throw new Error(`${label}: ${String(lastErr || 'unknown error')}`);
 }
@@ -338,7 +470,8 @@ async function runWithProviderCascade(
           isImage ? fileBytes : null,
           isImage ? mimeType : null,
           undefined,
-          'Groq'
+          'Groq',
+          isImage ? undefined : () => discoverGroqModels(keys.groqApiKey)
         );
         void updateStudySecrets({ lastAiProvider: 'Groq', lastAiModel: res.model }).catch(() => {});
         return { ...res, provider: 'Groq' };
@@ -365,7 +498,8 @@ async function runWithProviderCascade(
           isImage ? fileBytes : null,
           isImage ? mimeType : null,
           { 'HTTP-Referer': 'https://naqel-cloud-engine.app', 'X-Title': 'NaqelStudyAI' },
-          'OpenRouter'
+          'OpenRouter',
+          () => discoverOpenRouterFreeModels(keys.openrouterApiKey, isImage)
         );
         void updateStudySecrets({ lastAiProvider: 'OpenRouter', lastAiModel: res.model }).catch(
           () => {}
