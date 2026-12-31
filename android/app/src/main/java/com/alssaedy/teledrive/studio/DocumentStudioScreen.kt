@@ -716,7 +716,7 @@ fun DocumentStudioScreen(
                 }
 
                 if (showExportImgDialog && editPdfUri != null) {
-                    val selIndices: List<Int> = editPages.filter { it.selected }.map { it.sourceIndex }
+                    val selIndices: List<Int> = editPages.filter { it.selected }.map { it.sourcePageIndex }
                     val countToExport = if (selIndices.isNotEmpty()) selIndices.size else editPages.size
                     AlertDialog(
                         onDismissRequest = { showExportImgDialog = false },
