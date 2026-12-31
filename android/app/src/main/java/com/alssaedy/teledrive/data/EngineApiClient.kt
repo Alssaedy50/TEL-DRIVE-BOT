@@ -21,6 +21,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import com.alssaedy.teledrive.study.*
 
 class ApiException(val messageAr: String) : Exception(messageAr)
 
@@ -764,6 +765,238 @@ class EngineApiClient(context: Context? = null) {
             )
         )
         "تم رفع الملف الكبير إلى درايف وإدراجه للإرسال إلى تليجرام."
+    }
+
+    // ==================== Owner-Only StudyAlert & MEDBOT-JS Bridge ====================
+
+    suspend fun getStudyHealth(): StudyHealth {
+        val j = requestJson("GET", "/api/study/health")
+        val safety = j.optJSONObject("telegramSafety") ?: JSONObject()
+        val fwd = j.optJSONObject("forwardStatus") ?: JSONObject()
+        val st = fwd.optJSONObject("stats") ?: JSONObject()
+        return StudyHealth(
+            hasAi = j.optBoolean("hasAi", false),
+            hasGemini = j.optBoolean("hasGemini", false),
+            hasGroq = j.optBoolean("hasGroq", false),
+            hasOpenrouter = j.optBoolean("hasOpenrouter", false),
+            hasMtproto = j.optBoolean("hasMtproto", false),
+            telegramApiId = j.optInt("telegramApiId", 0).takeIf { it > 0 },
+            telegramAuthorized = j.optBoolean("telegramAuthorized", false),
+            monitoredCount = j.optInt("monitoredCount", 0),
+            aiProvider = j.optString("aiProvider", ""),
+            aiModel = j.optString("aiModel", ""),
+            aiStatus = j.optString("aiStatus", "ready"),
+            floodWaitSeconds = safety.optInt("floodWaitSeconds", 0),
+            forwardLive = safety.optBoolean("forwardLive", false),
+            forwardEnabled = fwd.optBoolean("enabled", false),
+            forwardDryRun = fwd.optBoolean("dryRun", true),
+            stats = StudyForwardStats(
+                total = st.optInt("total", 0),
+                forwarded = st.optInt("forwarded", 0),
+                dryRun = st.optInt("dry_run", 0),
+                skipped = st.optInt("skipped", 0),
+                review = st.optInt("review", 0),
+                error = st.optInt("error", 0)
+            )
+        )
+    }
+
+    suspend fun saveStudyConfig(
+        apiId: Int?,
+        apiHash: String,
+        gemini: String,
+        groq: String,
+        openrouter: String
+    ) {
+        val body = JSONObject()
+        if (apiId != null && apiId > 0) body.put("telegramApiId", apiId)
+        if (apiHash.isNotBlank()) body.put("telegramApiHash", apiHash.trim())
+        if (gemini.isNotBlank()) body.put("geminiApiKey", gemini.trim())
+        if (groq.isNotBlank()) body.put("groqApiKey", groq.trim())
+        if (openrouter.isNotBlank()) body.put("openrouterApiKey", openrouter.trim())
+        requestJson("POST", "/api/study/config", body)
+    }
+
+    suspend fun sendStudyTgCode(phone: String): JSONObject {
+        return requestJson("POST", "/api/study/auth/send-code", JSONObject().put("phone", phone.trim()))
+    }
+
+    suspend fun verifyStudyTgCode(phone: String, code: String, password: String?): JSONObject {
+        val body = JSONObject().put("phone", phone.trim()).put("code", code.trim())
+        if (!password.isNullOrBlank()) body.put("password", password)
+        return requestJson("POST", "/api/study/auth/verify", body)
+    }
+
+    suspend fun getStudyChannels(): List<StudyChannel> {
+        val j = requestJson("GET", "/api/study/channels")
+        val arr = j.optJSONArray("channels") ?: JSONArray()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    StudyChannel(
+                        id = o.optString("id"),
+                        title = o.optString("title", "قناة بدون اسم"),
+                        username = o.optString("username").takeIf { it.isNotBlank() && it != "null" },
+                        isPrivate = o.optBoolean("isPrivate", false),
+                        isMonitored = o.optBoolean("isMonitored", false)
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun refreshStudyChannels(): JSONObject {
+        return requestJson("POST", "/api/study/channels/refresh")
+    }
+
+    suspend fun selectStudyChannels(ids: List<String>) {
+        val arr = JSONArray()
+        ids.forEach { arr.put(it) }
+        requestJson("POST", "/api/study/channels/select", JSONObject().put("channelIds", arr))
+    }
+
+    suspend fun getStudyEvents(): List<StudyEvent> {
+        val j = requestJson("GET", "/api/study/events")
+        val arr = j.optJSONArray("events") ?: JSONArray()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    StudyEvent(
+                        id = o.optString("id"),
+                        channelId = o.optString("channelId"),
+                        channelTitle = o.optString("channelTitle", "قناة دراسية"),
+                        messageId = o.optLong("messageId", 0L),
+                        eventType = o.optString("eventType", "announcement"),
+                        course = o.optString("course", "عام"),
+                        title = o.optString("title"),
+                        date = o.optString("date").takeIf { it.isNotBlank() && it != "null" },
+                        startTime = o.optString("startTime").takeIf { it.isNotBlank() && it != "null" },
+                        endTime = o.optString("endTime").takeIf { it.isNotBlank() && it != "null" },
+                        locationOrLink = o.optString("locationOrLink").takeIf { it.isNotBlank() && it != "null" },
+                        notes = o.optString("notes", ""),
+                        rawText = o.optString("rawText", ""),
+                        isUrgent = o.optBoolean("isUrgent", false),
+                        createdAt = o.optString("createdAt").takeIf { it.isNotBlank() && it != "null" }
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun deleteStudyEvent(id: String) {
+        requestJson("DELETE", "/api/study/events/${URLEncoder.encode(id, "UTF-8")}")
+    }
+
+    suspend fun triggerStudySync(): JSONObject {
+        return requestJson("POST", "/api/study/sync")
+    }
+
+    suspend fun getStudyForwardConfig(): StudyForwardConfig {
+        val j = requestJson("GET", "/api/study/forward/config")
+        val c = j.optJSONObject("config") ?: JSONObject()
+        return StudyForwardConfig(
+            enabled = c.optBoolean("enabled", false),
+            target = c.optString("target", ""),
+            dryRun = c.optBoolean("dryRun", true),
+            sendContextHeader = c.optBoolean("sendContextHeader", true),
+            minConfidence = c.optDouble("minConfidence", 0.85),
+            delaySeconds = c.optDouble("delaySeconds", 3.0),
+            excludeRules = c.optString("excludeRules", StudyForwardConfig.DEFAULT_EXCLUDE_RULES),
+            blockedKeywords = c.optString("blockedKeywords", ""),
+            includeVideos = c.optBoolean("includeVideos", true),
+            includeAudio = c.optBoolean("includeAudio", true),
+            includePhotos = c.optBoolean("includePhotos", true),
+            includeDocuments = c.optBoolean("includeDocuments", true),
+            includeLinks = c.optBoolean("includeLinks", true)
+        )
+    }
+
+    suspend fun saveStudyForwardConfig(cfg: StudyForwardConfig) {
+        val body = JSONObject()
+            .put("enabled", cfg.enabled)
+            .put("target", cfg.target)
+            .put("dryRun", cfg.dryRun)
+            .put("sendContextHeader", cfg.sendContextHeader)
+            .put("minConfidence", cfg.minConfidence)
+            .put("delaySeconds", cfg.delaySeconds)
+            .put("excludeRules", cfg.excludeRules)
+            .put("blockedKeywords", cfg.blockedKeywords)
+            .put("includeVideos", cfg.includeVideos)
+            .put("includeAudio", cfg.includeAudio)
+            .put("includePhotos", cfg.includePhotos)
+            .put("includeDocuments", cfg.includeDocuments)
+            .put("includeLinks", cfg.includeLinks)
+        requestJson("POST", "/api/study/forward/config", body)
+    }
+
+    suspend fun triggerStudyForwardRun(force: Boolean): JSONObject {
+        return requestJson("POST", "/api/study/forward/run?limit=15&force=${if (force) "true" else "false"}")
+    }
+
+    suspend fun testStudyForwardFilter(
+        channelTitle: String,
+        mediaKind: String,
+        fileName: String,
+        text: String,
+        contextBefore: String,
+        excludeRules: String
+    ): StudyForwardTestResult {
+        val ctxArr = JSONArray()
+        if (contextBefore.isNotBlank()) ctxArr.put(contextBefore.trim())
+        val body = JSONObject()
+            .put("channelTitle", channelTitle)
+            .put("mediaKind", mediaKind)
+            .put("fileName", fileName.ifBlank { JSONObject.NULL })
+            .put("text", text)
+            .put("contextBefore", ctxArr)
+            .put("excludeRules", excludeRules)
+        val j = requestJson("POST", "/api/study/forward/test", body)
+        val d = j.optJSONObject("decision") ?: JSONObject()
+        return StudyForwardTestResult(
+            effectiveAction = j.optString("effectiveAction", d.optString("decision", "skip")),
+            confidence = d.optDouble("confidence", 0.0),
+            category = d.optString("category", "other"),
+            reason = d.optString("reason", ""),
+            contextHeader = j.optString("contextHeader").takeIf { it.isNotBlank() && it != "null" },
+            provider = j.optString("provider", ""),
+            model = j.optString("model", "")
+        )
+    }
+
+    suspend fun getStudyForwardLogs(): List<StudyForwardLog> {
+        val j = requestJson("GET", "/api/study/forward/logs?limit=80")
+        val arr = j.optJSONArray("logs") ?: JSONArray()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    StudyForwardLog(
+                        id = o.optString("id"),
+                        channelTitle = o.optString("channelTitle", ""),
+                        mediaKind = o.optString("mediaKind", "text"),
+                        fileName = o.optString("fileName").takeIf { it.isNotBlank() && it != "null" },
+                        snippet = o.optString("snippet", ""),
+                        status = o.optString("status", "skipped"),
+                        confidence = o.optDouble("confidence", 0.0),
+                        reason = o.optString("reason", ""),
+                        category = o.optString("category", "other"),
+                        course = o.optString("course").takeIf { it.isNotBlank() && it != "null" },
+                        contextHeader = o.optString("contextHeader").takeIf { it.isNotBlank() && it != "null" },
+                        createdAt = o.optString("createdAt", "")
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun clearStudyForwardLogs() {
+        requestJson("DELETE", "/api/study/forward/logs")
+    }
+
+    suspend fun getStudyTask(taskId: String): JSONObject {
+        return requestJson("GET", "/api/study/tasks/${URLEncoder.encode(taskId, "UTF-8")}")
     }
 
     companion object {

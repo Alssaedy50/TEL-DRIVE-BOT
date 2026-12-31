@@ -3170,6 +3170,375 @@ export default {
             return jsonResp({ ok: true });
           }
         }
+
+        // Owner-only StudyAlert & MEDBOT-JS smart forwarder endpoints (strictly isolated to ADMIN_EMAIL)
+        if (path.startsWith('/api/study/')) {
+          if (!user.isAdmin) {
+            return jsonResp({ errorAr: 'هذه الميزة مخصصة لمشرف التطبيق فقط.' }, 403);
+          }
+
+          const DEFAULT_STUDY_EXCLUDE =
+            'استبعد الرسائل التي لا تضيف قيمة دراسية مثل: الدردشة الجانبية، التحيات والتهاني، الميمز، الملصقات، إعلانات الدورات المدفوعة أو القنوات الأخرى، الروابط الترويجية، الاستطلاعات غير الأكاديمية، والرسائل المكررة أو القصيرة جدًا بدون معلومات.';
+          const DEFAULT_FWD_CFG = {
+            enabled: false,
+            target: '',
+            dryRun: true,
+            sendContextHeader: true,
+            minConfidence: 0.85,
+            delaySeconds: 3,
+            excludeRules: DEFAULT_STUDY_EXCLUDE,
+            blockedKeywords: '',
+            includeVideos: true,
+            includeAudio: true,
+            includePhotos: true,
+            includeDocuments: true,
+            includeLinks: true,
+            sourceChannelIds: [],
+          };
+
+          const getEdgeStudyCfg = async () => {
+            const d = (await fsGet(env, 'study_assistant/config').catch(() => null)) || {};
+            return {
+              telegramApiId: Number(d.telegramApiId || 0) || null,
+              hasApiHash: Boolean(d.telegramApiHashEnc),
+              hasSession: Boolean(d.telegramSessionEnc),
+              hasGemini: Boolean(d.geminiApiKeyEnc),
+              hasGroq: Boolean(d.groqApiKeyEnc),
+              hasOpenrouter: Boolean(d.openrouterApiKeyEnc),
+              geminiApiKeyEnc: d.geminiApiKeyEnc || '',
+              groqApiKeyEnc: d.groqApiKeyEnc || '',
+              openrouterApiKeyEnc: d.openrouterApiKeyEnc || '',
+              monitoredChannels: Array.isArray(d.monitoredChannels) ? d.monitoredChannels : [],
+              cachedChannels: Array.isArray(d.cachedChannels) ? d.cachedChannels : [],
+              lastAiProvider: String(d.lastAiProvider || ''),
+              lastAiModel: String(d.lastAiModel || ''),
+              lastAiStatus: String(d.lastAiStatus || 'ready'),
+              cooldownUntil: Number(d.cooldownUntil || 0),
+            };
+          };
+
+          const getEdgeFwdCfg = async () => {
+            const d = (await fsGet(env, 'study_assistant/forward_config').catch(() => null)) || {};
+            return {
+              enabled: Boolean(d.enabled),
+              target: String(d.target || '').trim(),
+              dryRun: d.dryRun !== false,
+              sendContextHeader: d.sendContextHeader !== false,
+              minConfidence: Math.max(0.5, Math.min(0.99, Number(d.minConfidence ?? 0.85))),
+              delaySeconds: Math.max(1, Math.min(30, Number(d.delaySeconds ?? 3))),
+              excludeRules: typeof d.excludeRules === 'string' ? d.excludeRules : DEFAULT_STUDY_EXCLUDE,
+              blockedKeywords: String(d.blockedKeywords || ''),
+              includeVideos: d.includeVideos !== false,
+              includeAudio: d.includeAudio !== false,
+              includePhotos: d.includePhotos !== false,
+              includeDocuments: d.includeDocuments !== false,
+              includeLinks: d.includeLinks !== false,
+              sourceChannelIds: Array.isArray(d.sourceChannelIds) ? d.sourceChannelIds.map(String) : [],
+            };
+          };
+
+          const computeEdgeFwdStats = (logs) => {
+            const s = { total: logs.length, forwarded: 0, dry_run: 0, skipped: 0, review: 0, error: 0 };
+            for (const item of logs) {
+              const st = String(item?.status || '').toLowerCase();
+              if (st in s) s[st] += 1;
+            }
+            return s;
+          };
+
+          const enqueueStudyTask = async (action, payload = {}) => {
+            const taskId = `st_${Date.now()}_${randomHex(4)}`;
+            const taskDoc = {
+              id: taskId,
+              action,
+              status: 'queued',
+              payload,
+              result: null,
+              errorAr: null,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            };
+            await fsSet(env, `study_tasks/${taskId}`, taskDoc, false);
+            const dispatched = await dispatchCloudWorker(env, { study_task_id: taskId, max_minutes: '10' });
+            return { ok: true, queued: true, taskId, workerDispatched: Boolean(dispatched && dispatched.ok) };
+          };
+
+          const safeDecryptEdge = async (enc) => {
+            if (!enc) return '';
+            try { return await decryptSecret(enc, env); } catch { return ''; }
+          };
+
+          const parseJsonEdge = (raw) => {
+            let txt = String(raw || '').trim();
+            if (txt.startsWith('```')) {
+              const lines = txt.split('\n');
+              if (lines.length && lines[0].startsWith('```')) lines.shift();
+              if (lines.length && lines[lines.length - 1].startsWith('```')) lines.pop();
+              txt = lines.join('\n').trim();
+            }
+            const s = txt.indexOf('{');
+            const e = txt.lastIndexOf('}');
+            if (s >= 0 && e >= s) txt = txt.slice(s, e + 1);
+            return JSON.parse(txt);
+          };
+
+          const runEdgeAiJson = async (cfg, prompt) => {
+            const gKey = await safeDecryptEdge(cfg.geminiApiKeyEnc);
+            const grKey = await safeDecryptEdge(cfg.groqApiKeyEnc);
+            const orKey = await safeDecryptEdge(cfg.openrouterApiKeyEnc);
+            const errs = [];
+            if (gKey) {
+              for (const model of ['gemini-helium', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']) {
+                try {
+                  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gKey },
+                    body: JSON.stringify({
+                      contents: [{ parts: [{ text: prompt }] }],
+                      generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
+                    }),
+                  });
+                  if (!r.ok) { errs.push(`Gemini ${model} HTTP ${r.status}`); continue; }
+                  const j = await r.json();
+                  const t = (j?.candidates?.[0]?.content?.parts || []).map((p) => p?.text || '').join('\n');
+                  return { data: parseJsonEdge(t), provider: 'Gemini', model };
+                } catch (e) { errs.push(String(e?.message || e)); }
+              }
+            }
+            if (grKey) {
+              for (const model of ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'llama-3.3-70b-versatile']) {
+                try {
+                  const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${grKey}` },
+                    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0.1, response_format: { type: 'json_object' } }),
+                  });
+                  if (!r.ok) { errs.push(`Groq ${model} HTTP ${r.status}`); continue; }
+                  const j = await r.json();
+                  return { data: parseJsonEdge(j?.choices?.[0]?.message?.content || ''), provider: 'Groq', model };
+                } catch (e) { errs.push(String(e?.message || e)); }
+              }
+            }
+            if (orKey) {
+              for (const model of ['nvidia/nemotron-3-ultra-550b-a55b:free', 'google/gemma-4-31b-it:free', 'openrouter/free']) {
+                try {
+                  const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${orKey}`, 'HTTP-Referer': 'https://naqel-cloud-engine.app', 'X-Title': 'NaqelStudyAI' },
+                    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], temperature: 0.1, response_format: { type: 'json_object' } }),
+                  });
+                  if (!r.ok) { errs.push(`OpenRouter ${model} HTTP ${r.status}`); continue; }
+                  const j = await r.json();
+                  return { data: parseJsonEdge(j?.choices?.[0]?.message?.content || ''), provider: 'OpenRouter', model };
+                } catch (e) { errs.push(String(e?.message || e)); }
+              }
+            }
+            throw new Error(errs.length ? errs.slice(0, 3).join(' | ') : 'يرجى إدخال مفتاح Gemini أو Groq أو OpenRouter أولاً.');
+          };
+
+          if (request.method === 'GET' && path === '/api/study/health') {
+            const [cfg, fwd, logs] = await Promise.all([
+              getEdgeStudyCfg(),
+              getEdgeFwdCfg(),
+              fsList(env, 'study_forward_logs', 150).catch(() => []),
+            ]);
+            const nowSec = Date.now() / 1000;
+            const remaining = Math.max(0, Math.floor((cfg.cooldownUntil || 0) - nowSec));
+            const forwardLive = Boolean(fwd.enabled && !fwd.dryRun && fwd.target);
+            return jsonResp({
+              ok: true,
+              hasAi: cfg.hasGemini || cfg.hasGroq || cfg.hasOpenrouter,
+              hasGemini: cfg.hasGemini,
+              hasGroq: cfg.hasGroq,
+              hasOpenrouter: cfg.hasOpenrouter,
+              hasMtproto: Boolean(cfg.telegramApiId && cfg.hasApiHash),
+              telegramApiId: cfg.telegramApiId,
+              telegramAuthorized: cfg.hasSession,
+              monitoredCount: cfg.monitoredChannels.length,
+              aiStatus: cfg.lastAiStatus,
+              aiProvider: cfg.lastAiProvider,
+              aiModel: cfg.lastAiModel,
+              telegramSafety: { readOnly: !forwardLive, forwardLive, floodWaitSeconds: remaining, status: remaining > 0 ? 'cooldown' : 'protected' },
+              forwardStatus: { enabled: fwd.enabled, dryRun: fwd.dryRun, targetConfigured: Boolean(fwd.target), stats: computeEdgeFwdStats(logs) },
+            });
+          }
+
+          if (request.method === 'POST' && path === '/api/study/config') {
+            const body = await request.json().catch(() => ({}));
+            const patch = { updatedAt: Date.now() };
+            const apiIdNum = Number(body.telegramApiId ?? body.telegram_api_id ?? 0);
+            if (Number.isFinite(apiIdNum) && apiIdNum > 0) patch.telegramApiId = apiIdNum;
+            const apiHash = String(body.telegramApiHash ?? body.telegram_api_hash ?? '').trim();
+            if (apiHash) patch.telegramApiHashEnc = await encryptSecret(apiHash, env);
+            const gKey = String(body.geminiApiKey ?? body.gemini_api_key ?? '').trim();
+            if (gKey) patch.geminiApiKeyEnc = await encryptSecret(gKey, env);
+            const grKey = String(body.groqApiKey ?? body.groq_api_key ?? '').trim();
+            if (grKey) patch.groqApiKeyEnc = await encryptSecret(grKey, env);
+            const orKey = String(body.openrouterApiKey ?? body.openrouter_api_key ?? '').trim();
+            if (orKey) patch.openrouterApiKeyEnc = await encryptSecret(orKey, env);
+            await fsSet(env, 'study_assistant/config', patch, true);
+            return jsonResp({ ok: true, status: 'saved' });
+          }
+
+          if (request.method === 'POST' && path === '/api/study/auth/send-code') {
+            const body = await request.json().catch(() => ({}));
+            const phone = String(body.phone || '').trim();
+            if (!phone) return jsonResp({ errorAr: 'يرجى إدخال رقم الهاتف مع رمز الدولة.' }, 400);
+            return jsonResp(await enqueueStudyTask('send_code', { phone }));
+          }
+
+          if (request.method === 'POST' && path === '/api/study/auth/verify') {
+            const body = await request.json().catch(() => ({}));
+            const phone = String(body.phone || '').trim();
+            const code = String(body.code || '').trim();
+            const pwd = body.password ? String(body.password) : '';
+            if (!phone || !code) return jsonResp({ errorAr: 'أدخل رقم الهاتف ورمز التحقق.' }, 400);
+            const payload = { phone, code };
+            if (pwd) payload.passwordEnc = await encryptSecret(pwd, env);
+            return jsonResp(await enqueueStudyTask('verify_code', payload));
+          }
+
+          if (request.method === 'GET' && path === '/api/study/channels') {
+            const cfg = await getEdgeStudyCfg();
+            const monitoredSet = new Set(cfg.monitoredChannels.map((c) => String(c.id)));
+            const baseList = cfg.cachedChannels.length ? cfg.cachedChannels : cfg.monitoredChannels.map((c) => ({ ...c, isPrivate: !c.username }));
+            return jsonResp({ channels: baseList.map((c) => ({ ...c, isMonitored: monitoredSet.has(String(c.id)) })) });
+          }
+
+          if (request.method === 'POST' && path === '/api/study/channels/refresh') {
+            return jsonResp(await enqueueStudyTask('list_channels'));
+          }
+
+          if (request.method === 'POST' && path === '/api/study/channels/select') {
+            const body = await request.json().catch(() => ({}));
+            const ids = Array.isArray(body.channelIds ?? body.channel_ids) ? (body.channelIds ?? body.channel_ids).map(String) : [];
+            const idSet = new Set(ids);
+            const cfg = await getEdgeStudyCfg();
+            const sourceList = cfg.cachedChannels.length ? cfg.cachedChannels : cfg.monitoredChannels;
+            const chosen = sourceList.filter((c) => idSet.has(String(c.id))).map((c) => ({ id: String(c.id), title: String(c.title || 'قناة دراسية'), username: c.username || null }));
+            const updatedCached = cfg.cachedChannels.map((c) => ({ ...c, isMonitored: idSet.has(String(c.id)) }));
+            await fsSet(env, 'study_assistant/config', { monitoredChannels: chosen, cachedChannels: updatedCached, updatedAt: Date.now() }, true);
+            return jsonResp({ ok: true, count: chosen.length, channels: chosen });
+          }
+
+          if (request.method === 'GET' && path === '/api/study/events') {
+            const docs = await fsList(env, 'study_events', 200).catch(() => []);
+            const nowYemen = new Date(Date.now() + 3 * 3600 * 1000);
+            const today = nowYemen.toISOString().slice(0, 10);
+            const in5 = new Date(nowYemen.getTime() + 5 * 86400 * 1000).toISOString().slice(0, 10);
+            const rank = { exam: 0, cancellation: 1, assignment: 2, lecture: 3, announcement: 4 };
+            const events = docs
+              .filter((d) => d && d.title)
+              .map((d) => {
+                const ev = { ...d, id: String(d.id || d._id || '') };
+                if (ev.date) {
+                  if (ev.date < today) ev.isUrgent = false;
+                  else if (ev.date <= in5 && ['exam', 'cancellation', 'lecture', 'assignment'].includes(ev.eventType)) ev.isUrgent = true;
+                  else if (ev.date > in5) ev.isUrgent = false;
+                }
+                return ev;
+              })
+              .sort((a, b) => {
+                const bOf = (x) => (!x.date ? (x.isUrgent ? 0 : 2) : x.date < today ? 3 : x.isUrgent ? 0 : 1);
+                const ba = bOf(a), bb = bOf(b);
+                if (ba !== bb) return ba - bb;
+                if (a.date !== b.date) return (ba === 3 ? (b.date || '').localeCompare(a.date || '') : (a.date || '9999').localeCompare(b.date || '9999'));
+                return (rank[a.eventType] ?? 5) - (rank[b.eventType] ?? 5);
+              });
+            return jsonResp({ events });
+          }
+
+          const delEvMatch = path.match(/^\/api\/study\/events\/([^/]+)$/);
+          if (request.method === 'DELETE' && delEvMatch) {
+            await fsDelete(env, `study_events/${encodeURIComponent(decodeURIComponent(delEvMatch[1]))}`);
+            return jsonResp({ ok: true });
+          }
+
+          if (request.method === 'POST' && path === '/api/study/sync') {
+            const body = await request.json().catch(() => ({}));
+            return jsonResp(await enqueueStudyTask('sync_events', { limit: Number(url.searchParams.get('limit') || body.limit || 8), force: url.searchParams.get('force') === 'true' || Boolean(body.force) }));
+          }
+
+          if (request.method === 'GET' && path === '/api/study/forward/config') {
+            const [config, logs, cfg] = await Promise.all([getEdgeFwdCfg(), fsList(env, 'study_forward_logs', 150).catch(() => []), getEdgeStudyCfg()]);
+            const nowSec = Date.now() / 1000;
+            const remaining = Math.max(0, Math.floor((cfg.cooldownUntil || 0) - nowSec));
+            const forwardLive = Boolean(config.enabled && !config.dryRun && config.target);
+            return jsonResp({ config, stats: computeEdgeFwdStats(logs), safety: { readOnly: !forwardLive, forwardLive, floodWaitSeconds: remaining, status: remaining > 0 ? 'cooldown' : 'protected' } });
+          }
+
+          if (request.method === 'POST' && path === '/api/study/forward/config') {
+            const b = await request.json().catch(() => ({}));
+            const cur = await getEdgeFwdCfg();
+            const next = {
+              ...DEFAULT_FWD_CFG,
+              ...cur,
+              enabled: typeof b.enabled === 'boolean' ? b.enabled : cur.enabled,
+              target: typeof b.target === 'string' ? b.target.trim() : cur.target,
+              dryRun: typeof b.dryRun === 'boolean' ? b.dryRun : cur.dryRun,
+              sendContextHeader: typeof b.sendContextHeader === 'boolean' ? b.sendContextHeader : cur.sendContextHeader,
+              minConfidence: b.minConfidence !== undefined ? Math.max(0.5, Math.min(0.99, Number(b.minConfidence) || 0.85)) : cur.minConfidence,
+              delaySeconds: b.delaySeconds !== undefined ? Math.max(1, Math.min(30, Number(b.delaySeconds) || 3)) : cur.delaySeconds,
+              excludeRules: typeof b.excludeRules === 'string' ? b.excludeRules.trim() : cur.excludeRules,
+              blockedKeywords: typeof b.blockedKeywords === 'string' ? b.blockedKeywords.trim() : cur.blockedKeywords,
+              includeVideos: typeof b.includeVideos === 'boolean' ? b.includeVideos : cur.includeVideos,
+              includeAudio: typeof b.includeAudio === 'boolean' ? b.includeAudio : cur.includeAudio,
+              includePhotos: typeof b.includePhotos === 'boolean' ? b.includePhotos : cur.includePhotos,
+              includeDocuments: typeof b.includeDocuments === 'boolean' ? b.includeDocuments : cur.includeDocuments,
+              includeLinks: typeof b.includeLinks === 'boolean' ? b.includeLinks : cur.includeLinks,
+              sourceChannelIds: Array.isArray(b.sourceChannelIds) ? b.sourceChannelIds.map(String) : cur.sourceChannelIds,
+              updatedAt: Date.now(),
+            };
+            await fsSet(env, 'study_assistant/forward_config', next, false);
+            return jsonResp({ ok: true, config: next });
+          }
+
+          if (request.method === 'POST' && path === '/api/study/forward/run') {
+            const body = await request.json().catch(() => ({}));
+            return jsonResp(await enqueueStudyTask('forward_run', { limit: Number(url.searchParams.get('limit') || body.limit || 15), force: url.searchParams.get('force') === 'true' || Boolean(body.force) }));
+          }
+
+          if (request.method === 'POST' && path === '/api/study/forward/test') {
+            const body = await request.json().catch(() => ({}));
+            const [cfg, fwd] = await Promise.all([getEdgeStudyCfg(), getEdgeFwdCfg()]);
+            const rules = typeof body.excludeRules === 'string' ? body.excludeRules : fwd.excludeRules;
+            const prompt =
+              `أنت نظام فلترة وتصنيف أكاديمي فائق الدقة لطلاب الطب لتقييم تحويل الرسالة إلى بوت MEDBOT.\n` +
+              `القناة: ${String(body.channelTitle || 'قناة طبية')}\n` +
+              `النوع: ${String(body.mediaKind || 'text')}\n` +
+              `الملف: ${String(body.fileName || 'غير متاح')}\n` +
+              `سياق سابق: ${Array.isArray(body.contextBefore) ? body.contextBefore.join(' | ') : 'لا يوجد'}\n` +
+              `قواعد الاستبعاد: ${rules}\n` +
+              `النص: ${String(body.text || '').slice(0, 6000)}\n` +
+              `أعد JSON فقط: {"decision":"forward|skip|review","confidence":0.0,"reason":"سبب بالعربية","category":"lecture|video|audio|slides|pdf_book|summary|exam|assignment|announcement|link|other","level":null,"term":null,"block":null,"course":null,"teachingMode":null,"instructor":null,"tags":[]}`;
+            const { data, provider, model } = await runEdgeAiJson(cfg, prompt);
+            const dec = ['forward', 'skip', 'review'].includes(String(data.decision)) ? String(data.decision) : 'review';
+            const conf = Math.max(0, Math.min(1, Number(data.confidence || 0)));
+            const parts = [data.level, data.term, data.block, data.course, data.teachingMode, data.instructor ? (String(data.instructor).startsWith('د') ? data.instructor : `د. ${data.instructor}`) : null].filter(Boolean);
+            const contextHeader = parts.length && (data.course || data.block || data.level || data.instructor) ? `#سياق ${parts.join(' | ')}` : null;
+            const effectiveAction = dec === 'forward' && conf < fwd.minConfidence ? 'review' : dec;
+            return jsonResp({ decision: { ...data, decision: dec, confidence: conf }, effectiveAction, contextHeader, provider, model });
+          }
+
+          if (request.method === 'GET' && path === '/api/study/forward/logs') {
+            const docs = await fsList(env, 'study_forward_logs', 150).catch(() => []);
+            const logs = docs.sort((a, b) => Number(b.sortTs || 0) - Number(a.sortTs || 0)).slice(0, Number(url.searchParams.get('limit') || 80));
+            return jsonResp({ logs, stats: computeEdgeFwdStats(docs) });
+          }
+
+          if (request.method === 'DELETE' && path === '/api/study/forward/logs') {
+            const docs = await fsList(env, 'study_forward_logs', 200).catch(() => []);
+            await Promise.all(docs.map((d) => fsDelete(env, `study_forward_logs/${encodeURIComponent(String(d.id || d._id))}`).catch(() => {})));
+            return jsonResp({ ok: true, stats: { total: 0, forwarded: 0, dry_run: 0, skipped: 0, review: 0, error: 0 } });
+          }
+
+          const taskMatch = path.match(/^\/api\/study\/tasks\/([^/]+)$/);
+          if (request.method === 'GET' && taskMatch) {
+            const task = await fsGet(env, `study_tasks/${encodeURIComponent(decodeURIComponent(taskMatch[1]))}`);
+            if (!task) return jsonResp({ errorAr: 'المهمة غير موجودة.' }, 404);
+            return jsonResp({ task });
+          }
+        }
       }
 
       return jsonResp({ ok: false, errorAr: 'المسار غير موجود.' }, 404);

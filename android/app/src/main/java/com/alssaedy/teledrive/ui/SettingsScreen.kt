@@ -73,6 +73,7 @@ fun SettingsScreen(
     onPauseUpdateDownload: () -> Unit = {},
     onResumeUpdateDownload: () -> Unit = {},
     onCancelUpdateDownload: () -> Unit = {},
+    onOpenStudyAssistant: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     var memberEmail by remember { mutableStateOf("") }
@@ -450,6 +451,43 @@ fun SettingsScreen(
         }
 
         if (state.profile.isAdmin) {
+            item {
+                Text("المساعد الدراسي والربط مع MEDBOT (للمشرف)", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                Spacer(Modifier.height(6.dp))
+                RefinedCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenStudyAssistant),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(AccentPillBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.School, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("الجدول العاجل • المنبهات • التحويل الذكي", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "إدارة قنواتك الخاصة، منبهات المحاضرات، والتحويل الفوري لبوت MEDBOT-JS مع #سياق ووضع Dry Run.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextMuted,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
             item {
                 Text("يوتيوب السحابي (للمشرف)", style = MaterialTheme.typography.bodySmall, color = TextMuted)
                 Spacer(Modifier.height(6.dp))
