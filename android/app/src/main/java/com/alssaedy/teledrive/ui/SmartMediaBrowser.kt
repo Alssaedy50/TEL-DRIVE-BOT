@@ -1757,37 +1757,12 @@ fun SmartBrowserScreen(
 
                         HorizontalDivider(color = CardBorder)
 
-                        // Scan Media in Page
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (controller.detectedItems.isNotEmpty())
-                                        "الملفات المكتشفة (${controller.detectedItems.size})"
-                                    else
-                                        "فحص الوسائط في هذه الصفحة",
-                                    fontSize = 12.5.sp,
-                                    color = TextPrimary
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    if (controller.detectedItems.isNotEmpty()) Icons.Rounded.Download else Icons.Rounded.TravelExplore,
-                                    contentDescription = null,
-                                    tint = BrandBlue,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                showOptionsMenu = false
-                                controller.scanPageDom()
-                                controller.showDetectedSheet = true
-                            }
-                        )
+
 
                         // Send Current Page to Cloud
                         if (controller.currentUrl.startsWith("http")) {
                             DropdownMenuItem(
-                                text = { Text("نقل الصفحة الحالية سحابياً", fontSize = 12.5.sp, color = BrandBlue) },
+                                text = { Text("نقل سحابي", fontSize = 12.5.sp, color = BrandBlue) },
                                 leadingIcon = {
                                     Icon(Icons.Rounded.CloudUpload, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(18.dp))
                                 },
@@ -1802,7 +1777,7 @@ fun SmartBrowserScreen(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    if (controller.desktopMode) "وضع سطح المكتب (مفعّل)" else "وضع سطح المكتب",
+                                    if (controller.desktopMode) "سطح المكتب ✓" else "سطح المكتب",
                                     fontSize = 12.5.sp,
                                     color = if (controller.desktopMode) BrandBlue else TextPrimary
                                 )
@@ -1825,7 +1800,7 @@ fun SmartBrowserScreen(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    if (controller.dataSaverEnabled) "توفير البيانات (مفعّل)" else "توفير البيانات (متوقف)",
+                                    if (controller.dataSaverEnabled) "توفير البيانات ✓" else "توفير البيانات",
                                     fontSize = 12.5.sp,
                                     color = if (controller.dataSaverEnabled) StatusGreen else TextPrimary
                                 )
@@ -1848,7 +1823,7 @@ fun SmartBrowserScreen(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    if (controller.smartBypassEnabled) "${controller.proxyBadgeLabel()} (مفعّل)" else "عبور ذكي (متوقف)",
+                                    if (controller.smartBypassEnabled) "عبور ذكي ✓" else "عبور ذكي",
                                     fontSize = 12.5.sp,
                                     color = if (controller.smartBypassEnabled) StatusGreen else TextPrimary
                                 )
@@ -1869,7 +1844,7 @@ fun SmartBrowserScreen(
 
                         // Custom Proxy Settings (HTTP / SOCKS5)
                         DropdownMenuItem(
-                            text = { Text("وكيل مخصص (HTTP/SOCKS5)", fontSize = 12.5.sp, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            text = { Text("وكيل مخصص", fontSize = 12.5.sp, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             leadingIcon = {
                                 Icon(
                                     Icons.Rounded.Tune,
@@ -1884,17 +1859,7 @@ fun SmartBrowserScreen(
                             }
                         )
 
-                        // New Tab
-                        DropdownMenuItem(
-                            text = { Text("تبويب جديد", fontSize = 12.5.sp, color = TextPrimary) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Add, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
-                            },
-                            onClick = {
-                                showOptionsMenu = false
-                                controller.openNewTab()
-                            }
-                        )
+
                     }
                 }
             }
@@ -2139,7 +2104,7 @@ fun SmartBrowserScreen(
                             ) {
                                 Icon(Icons.Rounded.HighQuality, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("تحميل الصورة بأعلى دقة", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("تحميل HQ", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

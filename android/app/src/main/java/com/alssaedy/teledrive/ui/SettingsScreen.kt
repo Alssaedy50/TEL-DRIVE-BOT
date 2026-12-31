@@ -636,7 +636,7 @@ fun SettingsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                "الإصدار الحالي $currentVerTag • GitHub",
+                                "$currentVerTag",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextMuted,
                                 maxLines = 1,
@@ -725,18 +725,35 @@ fun SettingsScreen(
                                     Text(upd.publishedAt, style = MaterialTheme.typography.labelSmall, color = TextMuted)
                                 }
                             }
-                            if (upd.releaseNotes.isNotBlank()) {
+                            if (upd.hasNewerVersion && upd.releaseNotes.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    upd.releaseNotes.replace("**", "").take(220),
+                                    upd.releaseNotes.replace("**", "").take(180),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
-                                    maxLines = 3,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Spacer(Modifier.height(12.dp))
-                            // Two-line spacious download tiles showing FULL real file sizes with zero truncation
+                            if (!upd.hasNewerVersion && upd.apkUrl.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        onClick = { onDownloadUpdate("apk") },
+                                        enabled = dl.status != "downloading",
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Download, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("إعادة تثبيت", fontSize = 11.5.sp, color = BrandBlue)
+                                    }
+                                }
+                            }
+                            if (upd.hasNewerVersion) {
+                            Spacer(Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -807,6 +824,7 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }

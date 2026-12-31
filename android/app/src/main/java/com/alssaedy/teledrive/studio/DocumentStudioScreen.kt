@@ -217,7 +217,6 @@ fun DocumentStudioScreen(
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text("استوديو المستندات", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Text("دمج وتحرير وعرض المستندات بدون فقدان جودة", color = TextMuted, fontSize = 11.sp)
             }
         }
 
@@ -280,9 +279,65 @@ fun DocumentStudioScreen(
         when (subTab) {
             // TAB 0: Lossless Images -> PDF / ZIP
             0 -> {
+                var showImgOptions by remember { mutableStateOf(false) }
+                if (showImgOptions) {
+                    AlertDialog(
+                        onDismissRequest = { showImgOptions = false },
+                        containerColor = CardDark,
+                        title = { Text("خيارات الملف", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = outputBaseName,
+                                    onValueChange = { outputBaseName = it },
+                                    label = { Text("اسم الملف", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 12.sp)
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FilterChip(
+                                        selected = pageSizeMode == StudioPageSizeMode.ORIGINAL,
+                                        onClick = { pageSizeMode = StudioPageSizeMode.ORIGINAL },
+                                        label = { Text("أصلي", fontSize = 11.sp) }
+                                    )
+                                    FilterChip(
+                                        selected = pageSizeMode == StudioPageSizeMode.A4_FIT,
+                                        onClick = { pageSizeMode = StudioPageSizeMode.A4_FIT },
+                                        label = { Text("A4", fontSize = 11.sp) }
+                                    )
+                                    FilterChip(
+                                        selected = addPageNumbers,
+                                        onClick = { addPageNumbers = !addPageNumbers },
+                                        label = { Text("ترقيم", fontSize = 11.sp) }
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = watermarkText,
+                                    onValueChange = { watermarkText = it },
+                                    label = { Text("علامة مائية", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 12.sp)
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showImgOptions = false }) {
+                                Text("تم", color = BrandBlue, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Button(
                         onClick = { pickImagesLauncher.launch(arrayOf("image/*")) },
@@ -294,62 +349,21 @@ fun DocumentStudioScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("إضافة صور (${imageItems.size})", fontSize = 12.sp)
                     }
+                    OutlinedButton(
+                        onClick = { showImgOptions = true },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Icon(Icons.Rounded.Tune, contentDescription = "خيارات", tint = BrandBlue, modifier = Modifier.size(18.dp))
+                    }
                     if (imageItems.isNotEmpty()) {
                         OutlinedButton(
                             onClick = { imageItems.clear() },
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp)
                         ) {
-                            Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = Color(0xFFF87171), modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.DeleteSweep, contentDescription = "مسح", tint = Color(0xFFF87171), modifier = Modifier.size(18.dp))
                         }
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-
-                // Settings card
-                Surface(
-                    color = CardDark,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
-                            value = outputBaseName,
-                            onValueChange = { outputBaseName = it },
-                            label = { Text("اسم الملف الناتج", fontSize = 11.sp) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 12.sp)
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilterChip(
-                                selected = pageSizeMode == StudioPageSizeMode.ORIGINAL,
-                                onClick = { pageSizeMode = StudioPageSizeMode.ORIGINAL },
-                                label = { Text("المقاس الأصلي", fontSize = 11.sp) }
-                            )
-                            FilterChip(
-                                selected = pageSizeMode == StudioPageSizeMode.A4_FIT,
-                                onClick = { pageSizeMode = StudioPageSizeMode.A4_FIT },
-                                label = { Text("A4 للطباعة", fontSize = 11.sp) }
-                            )
-                            FilterChip(
-                                selected = addPageNumbers,
-                                onClick = { addPageNumbers = !addPageNumbers },
-                                label = { Text("ترقيم", fontSize = 11.sp) }
-                            )
-                        }
-                        OutlinedTextField(
-                            value = watermarkText,
-                            onValueChange = { watermarkText = it },
-                            label = { Text("علامة مائية اختيارية (إنجليزية)", fontSize = 11.sp) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 12.sp)
-                        )
                     }
                 }
 
@@ -366,7 +380,7 @@ fun DocumentStudioScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    "اختر صوراً من الهاتف أو شاركها من المعرض إلى ناقل لدمجها بدقة أصلية 100%.",
+                                    "أضف صوراً للدمج بدقة أصلية",
                                     color = TextMuted,
                                     fontSize = 12.sp
                                 )

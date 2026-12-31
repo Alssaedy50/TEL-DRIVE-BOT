@@ -1,5 +1,6 @@
 package com.alssaedy.teledrive.study
 
+import androidx.activity.compose.BackHandler
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -29,8 +31,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.alssaedy.teledrive.ui.MainUiState
 import com.alssaedy.teledrive.ui.RefinedCard
 import com.alssaedy.teledrive.ui.theme.*
@@ -80,69 +80,90 @@ fun StudyAssistantDialog(
         onRefresh()
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = true)
+    BackHandler(onBack = onDismiss)
+    var showIsolationInfo by remember { mutableStateOf(false) }
+
+    if (showIsolationInfo) {
+        val medTarget = state.studyForwardConfig.target.trim().ifBlank { "غير محدد" }
+        AlertDialog(
+            onDismissRequest = { showIsolationInfo = false },
+            containerColor = CardDark,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = StatusGreen, modifier = Modifier.size(20.dp))
+                    Text("حالة العزل والربط", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("بوت النقل (محمي): @${state.studyHealth.transferBotUsername}", color = StatusGreen, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("وجهة MEDBOT: $medTarget", color = BrandBlue, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (state.studyHealth.telegramAuthorized) "تليجرام الشخصي: متصل" else "تليجرام الشخصي: غير متصل",
+                        color = if (state.studyHealth.telegramAuthorized) StatusGreen else TextMuted,
+                        fontSize = 12.sp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showIsolationInfo = false }) {
+                    Text("حسناً", color = BrandBlue, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    Surface(
+        color = SurfaceDark,
+        modifier = Modifier.fillMaxSize()
     ) {
-        Surface(
-            color = SurfaceDark,
-            modifier = Modifier.fillMaxSize()
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Header
-                Surface(color = CardDark, tonalElevation = 0.dp) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(AccentPillBg),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Rounded.School, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(20.dp))
-                                }
-                                Spacer(Modifier.width(10.dp))
-                                Column {
-                                    Text("المساعد الدراسي و MEDBOT", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
-                                    val sub = if (state.studyBusy) "جارٍ التنفيذ..." else if (state.studyHealth.telegramAuthorized) "حسابك متصل • للمشرف فقط" else "خاص بالمشرف • بانتظار ربط تليجرام"
-                                    Text(sub, color = if (state.studyHealth.telegramAuthorized) StatusGreen else TextMuted, fontSize = 11.5.sp)
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                IconButton(onClick = onRefresh, enabled = !state.studyBusy) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "تحديث", tint = BrandBlue)
-                                }
-                                IconButton(onClick = onDismiss) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "إغلاق", tint = TextSecondary)
-                                }
-                            }
+            // Compact 1-line Header + 1-word Tabs
+            Surface(color = CardDark, tonalElevation = 0.dp) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.School, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("المساعد الدراسي", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (state.studyHealth.telegramAuthorized) StatusGreen else StatusAmber)
+                            )
                         }
-
-                        Spacer(Modifier.height(8.dp))
-                        // Compact Bot Separation Strip
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            BadgePill("بوت النقل (محمي): @${state.studyHealth.transferBotUsername}", StatusGreen)
-                            val medTarget = state.studyForwardConfig.target.trim().ifBlank { "غير محدد" }
-                            BadgePill("أرشيف MEDBOT: $medTarget", BrandBlue)
-                        }
-
-                        Spacer(Modifier.height(10.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SubTabPill("الجدول والعاجل", activeSubTab == 0, Modifier.weight(1f)) { activeSubTab = 0 }
-                            SubTabPill("ربط MEDBOT", activeSubTab == 1, Modifier.weight(1f)) { activeSubTab = 1 }
-                            SubTabPill("القنوات والمفاتيح", activeSubTab == 2, Modifier.weight(1f)) { activeSubTab = 2 }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { showIsolationInfo = true }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.VerifiedUser, contentDescription = "حالة العزل", tint = StatusGreen, modifier = Modifier.size(19.dp))
+                            }
+                            IconButton(onClick = onRefresh, enabled = !state.studyBusy, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "تحديث", tint = BrandBlue, modifier = Modifier.size(19.dp))
+                            }
+                            IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "إغلاق", tint = TextSecondary, modifier = Modifier.size(19.dp))
+                            }
                         }
                     }
+
+                    Spacer(Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SubTabPill("الجدول", activeSubTab == 0, Modifier.weight(1f)) { activeSubTab = 0 }
+                        SubTabPill("MEDBOT", activeSubTab == 1, Modifier.weight(1f)) { activeSubTab = 1 }
+                        SubTabPill("الإعداد", activeSubTab == 2, Modifier.weight(1f)) { activeSubTab = 2 }
+                    }
                 }
+            }
 
                 if (state.studyBusy) {
                     LinearProgressIndicator(
@@ -190,7 +211,6 @@ fun StudyAssistantDialog(
             }
         }
     }
-}
 
 @Composable
 private fun SubTabPill(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
@@ -617,27 +637,6 @@ private fun MedbotBridgeTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = CardDark,
-                border = BorderStroke(1.dp, StatusGreen.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = StatusGreen, modifier = Modifier.size(18.dp))
-                        Text("عزل البوتات مفعّل ومحمي", color = StatusGreen, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    }
-                    Text(
-                        "• بوت النقل الخاص بتطبيق ناقل: @$transferBot (للملفات بين تليجرام ودرايف والتطبيق — غير ملموس وممنوع التحويل إليه).\n• بوت الأرشيف الدراسي (MEDBOT-JS): ${cfg.target.ifBlank { "اختر @username أو معرّف قناة /connect_input" }}.",
-                        color = TextSecondary,
-                        fontSize = 11.5.sp
-                    )
-                }
-            }
-        }
-
-        item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 StatTile("محوّل", "${stats.forwarded}", StatusGreen, Modifier.weight(1f))
                 StatTile("معاينة", "${stats.dryRun}", BrandBlue, Modifier.weight(1f))
@@ -648,13 +647,7 @@ private fun MedbotBridgeTab(
 
         item {
             RefinedCard {
-                Text("⚙️ إعدادات التحويل الذكي إلى MEDBOT-JS", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "يحوّل الفيديوهات والملفات الضخمة (حتى 2 GB) مباشرةً بدون تحميل، ويرسل ترويسة #سياق قبل كل ملف مؤكد.",
-                    color = TextMuted,
-                    fontSize = 11.5.sp
-                )
+                Text("إعدادات التحويل", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Spacer(Modifier.height(8.dp))
                 SwitchRow("تفعيل التحويل الذكي", enabled) { enabled = it }
                 SwitchRow("وضع المعاينة الآمن (Dry Run)", dryRun) { dryRun = it }
@@ -776,42 +769,55 @@ private fun MedbotBridgeTab(
         }
 
         item {
-            RefinedCard {
-                Text("🧪 اختبار فلترة رسالة قبل التفعيل", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                Spacer(Modifier.height(6.dp))
-                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("video" to "فيديو", "document" to "ملف", "audio" to "صوت", "photo" to "صورة", "link" to "رابط", "text" to "نص").forEach { (k, lbl) ->
-                        FilterChip(selected = testKind == k, onClick = { testKind = k }, label = { Text(lbl, fontSize = 11.sp) })
-                    }
-                }
-                StudyTextField(testFileName, { testFileName = it }, "اسم الملف (مثال: Renal_Lec4.mp4)")
-                Spacer(Modifier.height(6.dp))
-                StudyTextField(testText, { testText = it }, "وصف أو نص الرسالة", maxLines = 3)
-                Spacer(Modifier.height(6.dp))
-                StudyTextField(testCtx, { testCtx = it }, "سياق رسالة سابقة (اختياري)")
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { onTestFilter("قناة طبية", testKind, testFileName, testText, testCtx, excludeRules) },
-                    enabled = !state.studyBusy && (testText.isNotBlank() || testFileName.isNotBlank()),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("اختبار قرار الذكاء الاصطناعي", color = BrandBlue, fontSize = 12.sp)
-                }
-                state.studyForwardTestResult?.let { res ->
-                    Spacer(Modifier.height(8.dp))
-                    Surface(shape = RoundedCornerShape(10.dp), color = SurfaceDark, border = BorderStroke(1.dp, CardBorder), modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                BadgePill(forwardStatusLabel(res.effectiveAction), forwardStatusColor(res.effectiveAction))
-                                BadgePill("${(res.confidence * 100).roundToInt()}%", BrandBlue)
-                                BadgePill(res.category, TextSecondary)
+            var showFilterTestDialog by remember { mutableStateOf(false) }
+            if (showFilterTestDialog) {
+                AlertDialog(
+                    onDismissRequest = { showFilterTestDialog = false },
+                    containerColor = CardDark,
+                    title = { Text("اختبار الفلتر", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("video" to "فيديو", "document" to "ملف", "audio" to "صوت", "photo" to "صورة", "link" to "رابط", "text" to "نص").forEach { (k, lbl) ->
+                                    FilterChip(selected = testKind == k, onClick = { testKind = k }, label = { Text(lbl, fontSize = 11.sp) })
+                                }
                             }
-                            if (res.reason.isNotBlank()) Text(res.reason, color = TextPrimary, fontSize = 12.sp)
-                            if (!res.contextHeader.isNullOrBlank()) Text(res.contextHeader, color = BrandBlue, fontSize = 11.5.sp)
-                            Text("المزوّد: ${res.provider} / ${res.model}", color = TextMuted, fontSize = 10.5.sp)
+                            StudyTextField(testFileName, { testFileName = it }, "اسم الملف")
+                            StudyTextField(testText, { testText = it }, "نص الرسالة", maxLines = 2)
+                            StudyTextField(testCtx, { testCtx = it }, "سياق سابق")
+                            state.studyForwardTestResult?.let { res ->
+                                Surface(shape = RoundedCornerShape(10.dp), color = SurfaceDark, border = BorderStroke(1.dp, CardBorder), modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            BadgePill(forwardStatusLabel(res.effectiveAction), forwardStatusColor(res.effectiveAction))
+                                            BadgePill("${(res.confidence * 100).roundToInt()}%", BrandBlue)
+                                        }
+                                        if (res.reason.isNotBlank()) Text(res.reason, color = TextPrimary, fontSize = 11.5.sp)
+                                    }
+                                }
+                            }
                         }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = { onTestFilter("قناة طبية", testKind, testFileName, testText, testCtx, excludeRules) },
+                            enabled = !state.studyBusy && (testText.isNotBlank() || testFileName.isNotBlank())
+                        ) { Text("اختبار", color = BrandBlue, fontWeight = FontWeight.Bold) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showFilterTestDialog = false }) { Text("إغلاق", color = TextMuted) }
                     }
-                }
+                )
+            }
+            OutlinedButton(
+                onClick = { showFilterTestDialog = true },
+                border = BorderStroke(1.dp, CardBorder),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.Science, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("اختبار الفلتر", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -987,92 +993,133 @@ private fun StudySetupTab(
         }
 
         item {
+            var showKeysDialog by remember { mutableStateOf(false) }
+            if (showKeysDialog) {
+                AlertDialog(
+                    onDismissRequest = { showKeysDialog = false },
+                    containerColor = CardDark,
+                    title = { Text("تعديل المفاتيح", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StudyTextField(apiId, { apiId = it }, "Telegram API ID", keyboardType = KeyboardType.Number)
+                            StudyTextField(apiHash, { apiHash = it }, "Telegram API Hash", isSecret = true)
+                            StudyTextField(geminiKey, { geminiKey = it }, "Gemini Key", isSecret = true)
+                            StudyTextField(groqKey, { groqKey = it }, "Groq Key", isSecret = true)
+                            StudyTextField(openrouterKey, { openrouterKey = it }, "OpenRouter Key", isSecret = true)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                onSaveKeys(apiId.trim().toIntOrNull(), apiHash.trim(), geminiKey.trim(), groqKey.trim(), openrouterKey.trim())
+                                apiHash = ""
+                                geminiKey = ""
+                                groqKey = ""
+                                openrouterKey = ""
+                                showKeysDialog = false
+                            },
+                            enabled = !state.studyBusy
+                        ) { Text("حفظ", color = BrandBlue, fontWeight = FontWeight.Bold) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showKeysDialog = false }) { Text("إلغاء", color = TextMuted) }
+                    }
+                )
+            }
+
             RefinedCard {
-                Text("🔑 مفاتيح الربط (مشفرة بـ AES-256-GCM)", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.Key, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(18.dp))
+                        Text("المفاتيح", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                    IconButton(onClick = { showKeysDialog = true }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "تعديل", tint = BrandBlue, modifier = Modifier.size(18.dp))
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    KeyChip("Gemini", state.studyHealth.hasGemini, !state.studyBusy) { onDeleteKey("gemini", "مفتاح Gemini") }
-                    KeyChip("Groq", state.studyHealth.hasGroq, !state.studyBusy) { onDeleteKey("groq", "مفتاح Groq") }
-                    KeyChip("OpenRouter", state.studyHealth.hasOpenrouter, !state.studyBusy) { onDeleteKey("openrouter", "مفتاح OpenRouter") }
-                    KeyChip("API Hash", state.studyHealth.hasMtproto, !state.studyBusy) { onDeleteKey("telegram_api_hash", "Telegram API Hash") }
-                }
-                Spacer(Modifier.height(8.dp))
-                StudyTextField(apiId, { apiId = it }, "Telegram API ID", keyboardType = KeyboardType.Number)
-                Spacer(Modifier.height(6.dp))
-                StudyTextField(apiHash, { apiHash = it }, "Telegram API Hash (اتركه فارغاً للإبقاء على الحالي)", isSecret = true)
-                Spacer(Modifier.height(6.dp))
-                StudyTextField(geminiKey, { geminiKey = it }, "Gemini API Key (AIza...)", isSecret = true)
-                Spacer(Modifier.height(6.dp))
-                StudyTextField(groqKey, { groqKey = it }, "Groq API Key (gsk_...)", isSecret = true)
-                Spacer(Modifier.height(6.dp))
-                StudyTextField(openrouterKey, { openrouterKey = it }, "OpenRouter API Key (sk-or-v1-...)", isSecret = true)
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = {
-                        onSaveKeys(apiId.trim().toIntOrNull(), apiHash.trim(), geminiKey.trim(), groqKey.trim(), openrouterKey.trim())
-                        apiHash = ""
-                        geminiKey = ""
-                        groqKey = ""
-                        openrouterKey = ""
-                    },
-                    enabled = !state.studyBusy,
-                    colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color(0xFF06131D)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(42.dp)
-                ) {
-                    Text("حفظ المفاتيح بأمان", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    KeyChip("Gemini", state.studyHealth.hasGemini, !state.studyBusy) { onDeleteKey("gemini", "Gemini") }
+                    KeyChip("Groq", state.studyHealth.hasGroq, !state.studyBusy) { onDeleteKey("groq", "Groq") }
+                    KeyChip("OpenRouter", state.studyHealth.hasOpenrouter, !state.studyBusy) { onDeleteKey("openrouter", "OpenRouter") }
+                    KeyChip("TG Hash", state.studyHealth.hasMtproto, !state.studyBusy) { onDeleteKey("telegram_api_hash", "Telegram Hash") }
                 }
             }
         }
 
         item {
-            RefinedCard {
-                Text("📱 ربط حساب تليجرام الشخصي (للمالك فقط)", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    if (state.studyHealth.telegramAuthorized) "✅ الحساب الشخصي متصل وجلسة القراءة محفوظة ومشفرة." else "سجّل دخولك مرة واحدة لقراءة القنوات الخاصة والعامة التي أنت مشترك فيها.",
-                    color = if (state.studyHealth.telegramAuthorized) StatusGreen else TextMuted,
-                    fontSize = 11.5.sp
-                )
-                if (state.studyHealth.telegramAuthorized) {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { confirmLogout = true },
-                        enabled = !state.studyBusy,
-                        border = BorderStroke(1.dp, StatusRed.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.Logout, contentDescription = null, tint = StatusRed, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("فصل حساب تليجرام الشخصي", color = StatusRed, fontSize = 12.sp)
+            var showTgLoginDialog by remember { mutableStateOf(false) }
+            if (showTgLoginDialog) {
+                AlertDialog(
+                    onDismissRequest = { showTgLoginDialog = false },
+                    containerColor = CardDark,
+                    title = { Text("ربط تليجرام", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StudyTextField(phone, { phone = it }, "الهاتف (+967...)", keyboardType = KeyboardType.Phone)
+                            OutlinedButton(
+                                onClick = { onSendCode(phone.trim()) },
+                                enabled = !state.studyBusy && phone.trim().length >= 8,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("إرسال الرمز", color = BrandBlue, fontSize = 12.sp) }
+                            StudyTextField(code, { code = it }, "رمز التحقق", keyboardType = KeyboardType.Number)
+                            StudyTextField(pwd2fa, { pwd2fa = it }, "كلمة المرور (اختياري)", isSecret = true)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                onVerifyCode(phone.trim(), code.trim(), pwd2fa.takeIf { it.isNotBlank() })
+                                showTgLoginDialog = false
+                            },
+                            enabled = !state.studyBusy && phone.isNotBlank() && code.isNotBlank()
+                        ) { Text("تأكيد", color = StatusGreen, fontWeight = FontWeight.Bold) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showTgLoginDialog = false }) { Text("إلغاء", color = TextMuted) }
                     }
-                }
-                Spacer(Modifier.height(8.dp))
-                StudyTextField(phone, { phone = it }, "رقم الهاتف مع رمز الدولة (+967...)", keyboardType = KeyboardType.Phone)
-                Spacer(Modifier.height(6.dp))
-                OutlinedButton(
-                    onClick = { onSendCode(phone.trim()) },
-                    enabled = !state.studyBusy && phone.trim().length >= 8,
-                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            RefinedCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("إرسال رمز التحقق (OTP)", color = BrandBlue, fontSize = 12.sp)
-                }
-                Spacer(Modifier.height(6.dp))
-                StudyTextField(code, { code = it }, "رمز التحقق (OTP)", keyboardType = KeyboardType.Number)
-                Spacer(Modifier.height(6.dp))
-                StudyTextField(pwd2fa, { pwd2fa = it }, "كلمة مرور التحقق بخطوتين (اختياري)", isSecret = true)
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = { onVerifyCode(phone.trim(), code.trim(), pwd2fa.takeIf { it.isNotBlank() }) },
-                    enabled = !state.studyBusy && phone.isNotBlank() && code.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = StatusGreen, contentColor = Color(0xFF06131D)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(42.dp)
-                ) {
-                    Text("تأكيد الدخول وحفظ الجلسة", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                        Icon(
+                            Icons.Rounded.PhoneAndroid,
+                            contentDescription = null,
+                            tint = if (state.studyHealth.telegramAuthorized) StatusGreen else TextMuted,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Column {
+                            Text("تليجرام الشخصي", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                            Text(
+                                if (state.studyHealth.telegramAuthorized) "متصل" else "غير متصل",
+                                color = if (state.studyHealth.telegramAuthorized) StatusGreen else TextMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(onClick = { showTgLoginDialog = true }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.Link, contentDescription = "ربط", tint = BrandBlue, modifier = Modifier.size(19.dp))
+                        }
+                        if (state.studyHealth.telegramAuthorized) {
+                            IconButton(onClick = { confirmLogout = true }, enabled = !state.studyBusy, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.Logout, contentDescription = "فصل", tint = StatusRed, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
                 }
             }
         }

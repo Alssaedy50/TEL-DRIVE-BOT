@@ -75,6 +75,9 @@ fun DriveFoldersScreen(
     onLinkDrive: () -> Unit
 ) {
     var newFolderName by remember { mutableStateOf("") }
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
     var searchQuery by remember(state.currentDriveFolder?.id) { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var renameInput by remember { mutableStateOf("") }
@@ -112,6 +115,45 @@ fun DriveFoldersScreen(
     }
 
     // Rename Dialog
+    if (showNewFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewFolderDialog = false },
+            containerColor = CardDark,
+            title = { Text(if (openFolder != null) "مجلد فرعي جديد" else "مجلد جديد", style = MaterialTheme.typography.titleMedium, color = TextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    placeholder = { Text("اسم المجلد", fontSize = 12.sp, color = TextMuted) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentPillBorder,
+                        unfocusedBorderColor = CardBorder,
+                        focusedContainerColor = CardElevated,
+                        unfocusedContainerColor = CardElevated,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val trimmed = newFolderName.trim()
+                    if (trimmed.isNotEmpty()) {
+                        onCreateFolder(trimmed)
+                        newFolderName = ""
+                    }
+                    showNewFolderDialog = false
+                }) { Text("إنشاء", color = BrandBlue, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewFolderDialog = false }) { Text("إلغاء", color = TextMuted) }
+            }
+        )
+    }
+
     renameTarget?.let { (id, _) ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
@@ -413,150 +455,108 @@ fun DriveFoldersScreen(
             }
         }
 
-        // Create folder / subfolder bar
+        // Compact 1-line Drive icon toolbar
         item {
-            RefinedCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            val sorts = if (openFolder != null) {
+                listOf("date_desc" to "الأحدث", "name_asc" to "الاسم", "size_desc" to "الحجم")
+            } else {
+                listOf("date_desc" to "الأحدث", "name_asc" to "الاسم")
+            }
+            val effectiveSort = if (openFolder == null && state.driveSort == "size_desc") "date_desc" else state.driveSort
+            val sortLabel = sorts.firstOrNull { it.first == effectiveSort }?.second ?: "الأحدث"
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = CardDark,
+                    border = BorderStroke(1.dp, CardBorder),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            openFolder?.name ?: "درايف",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            IconButton(
+                                onClick = {
+                                    showSearchBar = !showSearchBar
+                                    if (!showSearchBar) searchQuery = ""
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Rounded.Search, contentDescription = "بحث", tint = if (showSearchBar || searchQuery.isNotBlank()) BrandBlue else TextSecondary, modifier = Modifier.size(19.dp))
+                            }
+                            Box {
+                                IconButton(onClick = { showSortMenu = true }, modifier = Modifier.size(36.dp)) {
+                                    Icon(Icons.Rounded.Sort, contentDescription = sortLabel, tint = BrandBlue, modifier = Modifier.size(19.dp))
+                                }
+                                DropdownMenu(
+                                    expanded = showSortMenu,
+                                    onDismissRequest = { showSortMenu = false },
+                                    containerColor = CardDark
+                                ) {
+                                    sorts.forEach { (key, label) ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (effectiveSort == key) "$label ✓" else label,
+                                                    fontSize = 12.5.sp,
+                                                    color = if (effectiveSort == key) BrandBlue else TextPrimary
+                                                )
+                                            },
+                                            onClick = {
+                                                onSortChange(key)
+                                                showSortMenu = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(onClick = { showNewFolderDialog = true }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.CreateNewFolder, contentDescription = "مجلد جديد", tint = BrandBlue, modifier = Modifier.size(19.dp))
+                            }
+                            if (openFolder == null) {
+                                IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "تحديث", tint = TextSecondary, modifier = Modifier.size(19.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (showSearchBar) {
                     OutlinedTextField(
-                        value = newFolderName,
-                        onValueChange = { newFolderName = it },
-                        placeholder = {
-                            Text(
-                                if (openFolder != null) "مجلد فرعي جديد..." else ArabicText.BTN_NEW_FOLDER,
-                                fontSize = 12.5.sp,
-                                color = TextMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("بحث...", fontSize = 12.sp, color = TextMuted) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = {
+                            IconButton(onClick = { searchQuery = ""; showSearchBar = false }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp))
+                            }
                         },
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = AccentPillBorder,
                             unfocusedBorderColor = CardBorder,
-                            focusedContainerColor = CardElevated,
-                            unfocusedContainerColor = CardElevated,
+                            focusedContainerColor = CardDark,
+                            unfocusedContainerColor = CardDark,
                             focusedTextColor = TextPrimary,
                             unfocusedTextColor = TextPrimary
                         ),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    Button(
-                        onClick = {
-                            onCreateFolder(newFolderName)
-                            newFolderName = ""
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentPillBg, contentColor = BrandBlue),
-                        border = BorderStroke(1.dp, AccentPillBorder),
-                        contentPadding = PaddingValues(horizontal = 14.dp),
-                        modifier = Modifier.height(52.dp)
-                    ) {
-                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(19.dp))
-                    }
-                    if (openFolder == null) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = CardElevated,
-                            border = BorderStroke(1.dp, CardBorder),
-                            modifier = Modifier
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onRefresh() }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(19.dp))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Quick in-folder search bar
-        item {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = {
-                    Text(
-                        if (openFolder != null) "بحث داخل المجلد..." else "بحث في المجلدات...",
-                        fontSize = 12.sp,
-                        color = TextMuted
-                    )
-                },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp)) },
-                trailingIcon = {
-                    if (searchQuery.isNotBlank()) {
-                        IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(10.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AccentPillBorder,
-                    unfocusedBorderColor = CardBorder,
-                    focusedContainerColor = CardDark,
-                    unfocusedContainerColor = CardDark,
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary
-                ),
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        // Sort segmented pill bar
-        item {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = CardDark,
-                border = BorderStroke(1.dp, CardBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    val sorts = if (openFolder != null) {
-                        listOf(
-                            "date_desc" to "الأحدث",
-                            "name_asc" to "الاسم",
-                            "size_desc" to "الحجم"
-                        )
-                    } else {
-                        listOf(
-                            "date_desc" to "الأحدث",
-                            "name_asc" to "الاسم"
-                        )
-                    }
-                    val effectiveSort = if (openFolder == null && state.driveSort == "size_desc") "date_desc" else state.driveSort
-                    sorts.forEach { (key, label) ->
-                        val active = effectiveSort == key
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(32.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (active) AccentPillBg else Color.Transparent)
-                                .clickable { onSortChange(key) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                label,
-                                fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (active) BrandBlue else TextMuted
-                            )
-                        }
-                    }
                 }
             }
         }
