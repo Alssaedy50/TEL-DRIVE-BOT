@@ -3,6 +3,9 @@ package com.alssaedy.teledrive.ui
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
 import android.net.Uri
 import android.os.Environment
 import android.provider.OpenableColumns
@@ -1974,14 +1977,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         resolver.query(fileUri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                             if (c.moveToFirst()) displayName = c.getString(0) ?: displayName
                         }
-                        val bytes = resolver.openInputStream(fileUri)?.use { it.readBytes() }
+                        val rawBytes = resolver.openInputStream(fileUri)?.use { it.readBytes() }
                             ?: throw ApiException("تعذّر قراءة الملف المختار.")
-                        if (bytes.size > 2_800_000) {
-                            throw ApiException("حجم الملف يتجاوز 2.8 ميجابايت للتحليل المباشر. اختر صورة أو PDF أصغر.")
+                        var finalBytes = rawBytes
+                        var finalMime = detectedMime
+                        if (detectedMime.startsWith("image/") && rawBytes.size > 900_000) {
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                            var sample = 1
+                            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                            while (maxDim / sample > 1920) sample *= 2
+                            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                            if (bmp != null) {
+                                try {
+                                    var quality = 86
+                                    var compressed = rawBytes
+                                    while (quality >= 54) {
+                                        val baos = ByteArrayOutputStream()
+                                        bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                                        compressed = baos.toByteArray()
+                                        if (compressed.size <= 950_000) break
+                                        quality -= 8
+                                    }
+                                    if (compressed.size < rawBytes.size) {
+                                        finalBytes = compressed
+                                        finalMime = "image/jpeg"
+                                    }
+                                } finally {
+                                    bmp.recycle()
+                                }
+                            }
+                        }
+                        if (finalBytes.size > 2_800_000) {
+                            throw ApiException("حجم الملف يتجاوز 2.8 ميجابايت للتحليل المباشر. اختر ملف PDF أصغر.")
                         }
                         Triple(
-                            android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP),
-                            detectedMime,
+                            android.util.Base64.encodeToString(finalBytes, android.util.Base64.NO_WRAP),
+                            finalMime,
                             displayName
                         )
                     }

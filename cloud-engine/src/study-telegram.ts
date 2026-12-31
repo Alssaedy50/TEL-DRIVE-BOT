@@ -452,13 +452,34 @@ class StudyTelegramService {
     return new Set(studyCfg.monitoredChannels.map((c) => String(c.id)));
   }
 
+  public normalizeTargetHandle(targetRaw: string): string {
+    return String(targetRaw || '')
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/^(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)\//i, '')
+      .split(/[/?#]/)[0]
+      .trim()
+      .replace(/^@+/, '')
+      .toLowerCase();
+  }
+
   public assertNotTransferBot(targetRaw: string): void {
-    const cleaned = targetRaw.trim().replace(/^@/, '').toLowerCase();
+    const cleaned = this.normalizeTargetHandle(targetRaw);
     const transferBot = (getBotUsername() || process.env.TELEGRAM_BOT_USERNAME || 'UMED_TD_bot')
       .trim()
-      .replace(/^@/, '')
+      .replace(/^@+/, '')
       .toLowerCase();
-    if (cleaned && transferBot && cleaned === transferBot) {
+    const transferBotId = String(process.env.TELEGRAM_BOT_TOKEN || '')
+      .trim()
+      .split(':')[0]
+      .replace(/[^0-9]/g, '');
+    const isUsernameMatch = Boolean(cleaned && transferBot && cleaned === transferBot);
+    const isIdMatch = Boolean(
+      cleaned &&
+        transferBotId &&
+        (cleaned === transferBotId || cleaned.replace(/^-?(?:100)?/, '') === transferBotId)
+    );
+    if (isUsernameMatch || isIdMatch) {
       throw new Error(
         `لا يمكن تعيين بوت النقل الخاص بتطبيق ناقل (@${transferBot}) كوجهة لتحويل MEDBOT-JS! اختر @username بوت MEDBOT أو معرّف قناة /connect_input.`
       );
@@ -469,10 +490,12 @@ class StudyTelegramService {
     const cleaned = targetRaw.trim();
     if (!cleaned) throw new Error('يرجى تحديد وجهة التحويل (@username أو معرف القناة/القروب).');
     this.assertNotTransferBot(cleaned);
-    if (/^-?\d+$/.test(cleaned)) {
-      return client.getEntity(Number(cleaned));
-    }
-    return client.getEntity(cleaned);
+    const entity = /^-?\d+$/.test(cleaned)
+      ? await client.getEntity(Number(cleaned))
+      : await client.getEntity(cleaned);
+    if (entity?.username) this.assertNotTransferBot(String(entity.username));
+    if (entity?.id !== undefined && entity?.id !== null) this.assertNotTransferBot(String(entity.id));
+    return entity;
   }
 
   public async startRealtimeListener(): Promise<void> {

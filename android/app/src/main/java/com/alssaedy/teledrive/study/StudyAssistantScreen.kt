@@ -770,7 +770,7 @@ private fun MedbotBridgeTab(
                 ) {
                     Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = StatusAmber, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("إعادة ضبط ذاكرة الفحص (مؤشرات القنوات)", color = StatusAmber, fontSize = 11.5.sp)
+                    Text("إعادة ضبط ذاكرة الفحص (يفعّل المعاينة الآمنة تلقائياً)", color = StatusAmber, fontSize = 11.5.sp)
                 }
             }
         }
@@ -939,6 +939,16 @@ private fun StudySetupTab(
     ) {
         if (state.studyHealth.floodWaitSeconds > 0) {
             item {
+                var remainingSec by remember(state.studyHealth.floodWaitSeconds) {
+                    mutableIntStateOf(state.studyHealth.floodWaitSeconds)
+                }
+                LaunchedEffect(state.studyHealth.floodWaitSeconds) {
+                    while (remainingSec > 0) {
+                        kotlinx.coroutines.delay(1000L)
+                        remainingSec = (remainingSec - 1).coerceAtLeast(0)
+                    }
+                }
+                val canForceClear = remainingSec == 0 || remainingSec > 86400
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = StatusAmber.copy(alpha = 0.14f),
@@ -950,15 +960,26 @@ private fun StudySetupTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            "تهدئة تليجرام مفعّلة (${state.studyHealth.floodWaitSeconds} ث)",
-                            color = StatusAmber,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onClearCooldown, enabled = !state.studyBusy) {
-                            Text("إزالة التهدئة", color = BrandBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                if (remainingSec > 0) "حماية تلقائية لحسابك — تهدئة تليجرام ($remainingSec ث)"
+                                else "انتهت مهلة التهدئة — يمكنك التحديث الآن",
+                                color = StatusAmber,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (!canForceClear) {
+                                Text(
+                                    "يُمنع تجاوز مهلة FloodWait الفعلية لحماية حسابك الشخصي من التقييد.",
+                                    color = TextMuted,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                        }
+                        if (canForceClear) {
+                            TextButton(onClick = onClearCooldown, enabled = !state.studyBusy) {
+                                Text("تحديث الحالة", color = BrandBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }

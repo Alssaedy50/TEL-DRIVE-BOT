@@ -3358,9 +3358,19 @@ export default {
           };
 
           const transferBotUser = (env.TELEGRAM_BOT_USERNAME || DEFAULT_BOT_USERNAME).trim().replace(/^@/, '');
+          const transferBotId = String(env.TELEGRAM_BOT_TOKEN || '').trim().split(':')[0].replace(/[^0-9]/g, '');
+          const normalizeTgTarget = (raw) => {
+            let s = String(raw || '').trim();
+            s = s.replace(/^https?:\/\//i, '').replace(/^(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)\//i, '');
+            s = s.split(/[/?#]/)[0].trim().replace(/^@+/, '').toLowerCase();
+            return s;
+          };
           const isTransferBotTarget = (raw) => {
-            const cleaned = String(raw || '').trim().replace(/^@/, '').toLowerCase();
-            return Boolean(cleaned && transferBotUser && cleaned === transferBotUser.toLowerCase());
+            const cleaned = normalizeTgTarget(raw);
+            if (!cleaned) return false;
+            if (transferBotUser && cleaned === transferBotUser.toLowerCase()) return true;
+            if (transferBotId && (cleaned === transferBotId || cleaned.replace(/^-?(?:100)?/, '') === transferBotId)) return true;
+            return false;
           };
 
           if (request.method === 'GET' && path === '/api/study/health') {
@@ -3429,6 +3439,14 @@ export default {
           }
 
           if (request.method === 'POST' && path === '/api/study/cooldown/clear') {
+            const cfg = await getEdgeStudyCfg();
+            const remainingSec = Math.max(0, Math.ceil(Number(cfg.cooldownUntil || 0) - Date.now() / 1000));
+            if (remainingSec > 0 && remainingSec <= 86400) {
+              return jsonResp({
+                errorAr: `لا يمكن إزالة التهدئة أثناء سريان مهلة تليجرام الفعلية (متبقي ${remainingSec} ثانية) لحماية حسابك الشخصي من التقييد.`,
+                remainingSec,
+              }, 400);
+            }
             await fsSet(env, 'study_assistant/config', { cooldownUntil: 0, updatedAt: Date.now() }, true);
             return jsonResp({ ok: true });
           }
@@ -3628,8 +3646,19 @@ export default {
           }
 
           if (request.method === 'POST' && path === '/api/study/forward/reset-dedup') {
-            await fsSet(env, 'study_assistant/config', { lastForwardedMsgIds: {}, updatedAt: Date.now() }, true);
-            return jsonResp({ ok: true });
+            const body = await request.json().catch(() => ({}));
+            const channelId = body && body.channelId ? String(body.channelId).trim() : '';
+            const curCfg = await getEdgeStudyCfg();
+            let nextMap = {};
+            if (channelId && curCfg && curCfg.lastForwardedMsgIds && typeof curCfg.lastForwardedMsgIds === 'object') {
+              nextMap = { ...curCfg.lastForwardedMsgIds };
+              delete nextMap[channelId];
+            }
+            await Promise.all([
+              fsSet(env, 'study_assistant/config', { lastForwardedMsgIds: nextMap, updatedAt: Date.now() }, true),
+              fsSet(env, 'study_assistant/forward_config', { dryRun: true, updatedAt: Date.now() }, true),
+            ]);
+            return jsonResp({ ok: true, dryRunEnforced: true, scope: channelId || 'all' });
           }
 
           if (request.method === 'POST' && path === '/api/study/forward/run') {
