@@ -1,5 +1,9 @@
 package com.alssaedy.teledrive.study
 
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -37,18 +42,37 @@ fun StudyAssistantDialog(
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
     onSyncEvents: () -> Unit,
+    onAddEvent: (
+        eventType: String,
+        course: String,
+        title: String,
+        date: String?,
+        startTime: String?,
+        endTime: String?,
+        locationOrLink: String?,
+        notes: String,
+        isUrgent: Boolean
+    ) -> Unit,
+    onAnalyzeDirect: (channelTitle: String, text: String, fileUri: Uri?) -> Unit,
     onDeleteEvent: (String) -> Unit,
     onSaveAlarmSettings: (StudyAlarmSettings) -> Unit,
     onTestAlarm: () -> Unit,
     onSaveKeys: (apiId: Int?, apiHash: String, gemini: String, groq: String, openrouter: String) -> Unit,
+    onDeleteKey: (keyName: String, labelAr: String) -> Unit,
+    onClearCooldown: () -> Unit,
     onSendTgCode: (String) -> Unit,
     onVerifyTgCode: (phone: String, code: String, password: String?) -> Unit,
+    onLogoutTg: () -> Unit,
     onRefreshChannels: () -> Unit,
     onSaveChannels: (List<String>) -> Unit,
     onSaveForwardConfig: (StudyForwardConfig) -> Unit,
+    onResetForwardDedup: () -> Unit,
     onRunForwardNow: (Boolean) -> Unit,
     onTestForwardFilter: (channel: String, kind: String, fileName: String, text: String, ctxBefore: String, excludeRules: String) -> Unit,
-    onClearForwardLogs: () -> Unit
+    onApproveForwardLog: (logId: String, contextHeader: String?) -> Unit,
+    onDismissForwardLog: (logId: String) -> Unit,
+    onClearForwardLogs: () -> Unit,
+    onCancelPendingTasks: () -> Unit
 ) {
     var activeSubTab by remember { mutableIntStateOf(0) }
 
@@ -100,6 +124,17 @@ fun StudyAssistantDialog(
                             }
                         }
 
+                        Spacer(Modifier.height(8.dp))
+                        // Compact Bot Separation Strip
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            BadgePill("بوت النقل (محمي): @${state.studyHealth.transferBotUsername}", StatusGreen)
+                            val medTarget = state.studyForwardConfig.target.trim().ifBlank { "غير محدد" }
+                            BadgePill("أرشيف MEDBOT: $medTarget", BrandBlue)
+                        }
+
                         Spacer(Modifier.height(10.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SubTabPill("الجدول والعاجل", activeSubTab == 0, Modifier.weight(1f)) { activeSubTab = 0 }
@@ -122,6 +157,8 @@ fun StudyAssistantDialog(
                         0 -> StudyScheduleTab(
                             state = state,
                             onSyncEvents = onSyncEvents,
+                            onAddEvent = onAddEvent,
+                            onAnalyzeDirect = onAnalyzeDirect,
                             onDeleteEvent = onDeleteEvent,
                             onSaveAlarmSettings = onSaveAlarmSettings,
                             onTestAlarm = onTestAlarm
@@ -129,17 +166,24 @@ fun StudyAssistantDialog(
                         1 -> MedbotBridgeTab(
                             state = state,
                             onSaveConfig = onSaveForwardConfig,
+                            onResetDedup = onResetForwardDedup,
                             onRunForward = onRunForwardNow,
                             onTestFilter = onTestForwardFilter,
+                            onApproveLog = onApproveForwardLog,
+                            onDismissLog = onDismissForwardLog,
                             onClearLogs = onClearForwardLogs
                         )
                         2 -> StudySetupTab(
                             state = state,
                             onSaveKeys = onSaveKeys,
+                            onDeleteKey = onDeleteKey,
+                            onClearCooldown = onClearCooldown,
                             onSendCode = onSendTgCode,
                             onVerifyCode = onVerifyTgCode,
+                            onLogoutTg = onLogoutTg,
                             onRefreshChannels = onRefreshChannels,
-                            onSaveChannels = onSaveChannels
+                            onSaveChannels = onSaveChannels,
+                            onCancelPendingTasks = onCancelPendingTasks
                         )
                     }
                 }
@@ -173,12 +217,47 @@ private fun SubTabPill(label: String, selected: Boolean, modifier: Modifier = Mo
 private fun StudyScheduleTab(
     state: MainUiState,
     onSyncEvents: () -> Unit,
+    onAddEvent: (String, String, String, String?, String?, String?, String?, String, Boolean) -> Unit,
+    onAnalyzeDirect: (String, String, Uri?) -> Unit,
     onDeleteEvent: (String) -> Unit,
     onSaveAlarmSettings: (StudyAlarmSettings) -> Unit,
     onTestAlarm: () -> Unit
 ) {
     var filter by remember { mutableStateOf("all") }
     var showAlarmCard by remember { mutableStateOf(false) }
+    var showAnalyzeCard by remember { mutableStateOf(false) }
+    var showManualCard by remember { mutableStateOf(false) }
+
+    // Direct analysis state
+    var analyzeSource by remember { mutableStateOf("تحليل مباشر") }
+    var analyzeText by remember { mutableStateOf("") }
+    var analyzeFileUri by remember { mutableStateOf<Uri?>(null) }
+    var analyzeFileName by remember { mutableStateOf<String?>(null) }
+    val ctx = LocalContext.current
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            analyzeFileUri = uri
+            var name = "ملف مرفق"
+            runCatching {
+                ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) name = c.getString(0) ?: name
+                }
+            }
+            analyzeFileName = name
+        }
+    }
+
+    // Manual event form state
+    var evType by remember { mutableStateOf("lecture") }
+    var evCourse by remember { mutableStateOf("") }
+    var evTitle by remember { mutableStateOf("") }
+    var evDate by remember { mutableStateOf("") }
+    var evStart by remember { mutableStateOf("") }
+    var evEnd by remember { mutableStateOf("") }
+    var evLoc by remember { mutableStateOf("") }
+    var evNotes by remember { mutableStateOf("") }
+    var evUrgent by remember { mutableStateOf(false) }
+
     val alarm = state.studyAlarmSettings
     val urgentEvents = state.studyEvents.filter { it.isUrgent }
     val visibleEvents = when (filter) {
@@ -201,27 +280,153 @@ private fun StudyScheduleTab(
         }
 
         item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onSyncEvents,
-                    enabled = !state.studyBusy,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color(0xFF06131D)),
-                    modifier = Modifier.weight(1f).height(42.dp)
-                ) {
-                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("مزامنة القنوات", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onSyncEvents,
+                        enabled = !state.studyBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color(0xFF06131D)),
+                        modifier = Modifier.weight(1f).height(42.dp)
+                    ) {
+                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("مزامنة القنوات", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { showAlarmCard = !showAlarmCard },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, AccentPillBorder),
+                        modifier = Modifier.height(42.dp)
+                    ) {
+                        Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("المنبهات", color = BrandBlue, fontSize = 12.sp)
+                    }
                 }
-                OutlinedButton(
-                    onClick = { showAlarmCard = !showAlarmCard },
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, AccentPillBorder),
-                    modifier = Modifier.height(42.dp)
-                ) {
-                    Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("المنبهات", color = BrandBlue, fontSize = 12.sp)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            showAnalyzeCard = !showAnalyzeCard
+                            if (showAnalyzeCard) showManualCard = false
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (showAnalyzeCard) BrandBlue else CardBorder),
+                        modifier = Modifier.weight(1f).height(38.dp)
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("تحليل نص/صورة/PDF", color = BrandBlue, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showManualCard = !showManualCard
+                            if (showManualCard) showAnalyzeCard = false
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (showManualCard) StatusGreen else CardBorder),
+                        modifier = Modifier.weight(1f).height(38.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = StatusGreen, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("إضافة موعد يدوي", color = StatusGreen, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+
+        if (showAnalyzeCard) {
+            item {
+                RefinedCard {
+                    Text("✨ تحليل نص أو صورة جدول أو PDF يدوياً", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text("يرسل المحتوى للذكاء الاصطناعي (Gemini/Groq/OpenRouter) ويحفظ المواعيد المستخرجة مباشرة (الحد الأقصى للملف 2.8 MB).", color = TextMuted, fontSize = 11.sp)
+                    Spacer(Modifier.height(8.dp))
+                    StudyTextField(analyzeSource, { analyzeSource = it }, "المصدر (مثال: جدول الأسبوع الرابع)")
+                    Spacer(Modifier.height(6.dp))
+                    StudyTextField(analyzeText, { analyzeText = it }, "الصق نص الرسالة أو الإعلان (اختياري مع ملف)", maxLines = 4)
+                    Spacer(Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = { filePicker.launch(arrayOf("image/*", "application/pdf")) },
+                            enabled = !state.studyBusy,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(analyzeFileName ?: "اختر صورة أو PDF", color = BrandBlue, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (analyzeFileUri != null) {
+                            IconButton(onClick = { analyzeFileUri = null; analyzeFileName = null }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "إزالة الملف", tint = StatusRed)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            onAnalyzeDirect(analyzeSource.trim(), analyzeText.trim(), analyzeFileUri)
+                            analyzeText = ""
+                            analyzeFileUri = null
+                            analyzeFileName = null
+                        },
+                        enabled = !state.studyBusy && (analyzeText.isNotBlank() || analyzeFileUri != null),
+                        colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color(0xFF06131D)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().height(40.dp)
+                    ) {
+                        Text("استخراج وحفظ المواعيد", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    }
+                }
+            }
+        }
+
+        if (showManualCard) {
+            item {
+                RefinedCard {
+                    Text("➕ إضافة موعد دراسي يدوي", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("lecture", "exam", "assignment", "cancellation", "announcement").forEach { t ->
+                            FilterChip(
+                                selected = evType == t,
+                                onClick = { evType = t },
+                                label = { Text(eventTypeLabel(t), fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    StudyTextField(evTitle, { evTitle = it }, "عنوان الموعد *")
+                    Spacer(Modifier.height(6.dp))
+                    StudyTextField(evCourse, { evCourse = it }, "المادة (مثال: وظائف الكلى)")
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        StudyTextField(evDate, { evDate = it }, "التاريخ (YYYY-MM-DD)", Modifier.weight(1f))
+                        StudyTextField(evStart, { evStart = it }, "البداية (HH:MM)", Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        StudyTextField(evEnd, { evEnd = it }, "النهاية (HH:MM)", Modifier.weight(1f))
+                        StudyTextField(evLoc, { evLoc = it }, "القاعة أو الرابط", Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    StudyTextField(evNotes, { evNotes = it }, "ملاحظات (اختياري)", maxLines = 2)
+                    Spacer(Modifier.height(4.dp))
+                    SwitchRow("تمييز كموعد عاجل", evUrgent) { evUrgent = it }
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            onAddEvent(evType, evCourse.trim(), evTitle.trim(), evDate.trim().ifBlank { null }, evStart.trim().ifBlank { null }, evEnd.trim().ifBlank { null }, evLoc.trim().ifBlank { null }, evNotes.trim(), evUrgent)
+                            evTitle = ""
+                            evNotes = ""
+                            showManualCard = false
+                        },
+                        enabled = !state.studyBusy && evTitle.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusGreen, contentColor = Color(0xFF06131D)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().height(40.dp)
+                    ) {
+                        Text("حفظ الموعد وتحديث المنبهات", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    }
                 }
             }
         }
@@ -279,7 +484,7 @@ private fun StudyScheduleTab(
             item {
                 RefinedCard {
                     Text(
-                        "لا توجد مواعيد حالياً في هذا التصنيف. اربط حسابك الشخصي واختر القنوات من تبويب «القنوات والمفاتيح» ثم اضغط «مزامنة القنوات».",
+                        "لا توجد مواعيد حالياً في هذا التصنيف. اربط حسابك الشخصي واختر القنوات من تبويب «القنوات والمفاتيح»، أو استخدم «تحليل نص/صورة/PDF» و«إضافة موعد يدوي».",
                         color = TextMuted,
                         fontSize = 12.5.sp
                     )
@@ -331,8 +536,11 @@ private fun StudyScheduleTab(
 private fun MedbotBridgeTab(
     state: MainUiState,
     onSaveConfig: (StudyForwardConfig) -> Unit,
+    onResetDedup: () -> Unit,
     onRunForward: (Boolean) -> Unit,
     onTestFilter: (String, String, String, String, String, String) -> Unit,
+    onApproveLog: (String, String?) -> Unit,
+    onDismissLog: (String) -> Unit,
     onClearLogs: () -> Unit
 ) {
     val cfg = state.studyForwardConfig
@@ -350,18 +558,85 @@ private fun MedbotBridgeTab(
     var incDoc by remember(cfg) { mutableStateOf(cfg.includeDocuments) }
     var incLink by remember(cfg) { mutableStateOf(cfg.includeLinks) }
 
+    val sourceChannelIds = remember(cfg) {
+        mutableStateListOf<String>().apply { addAll(cfg.sourceChannelIds) }
+    }
+
     var testFileName by remember { mutableStateOf("") }
     var testText by remember { mutableStateOf("") }
     var testCtx by remember { mutableStateOf("") }
     var testKind by remember { mutableStateOf("video") }
 
+    var approveTargetLog by remember { mutableStateOf<StudyForwardLog?>(null) }
+    var approveHeader by remember { mutableStateOf("") }
+
+    val transferBot = state.studyHealth.transferBotUsername.trim().removePrefix("@")
+    val targetClean = target.trim().removePrefix("@")
+    val isTargetConflict = transferBot.isNotBlank() && targetClean.equals(transferBot, ignoreCase = true)
+
     val stats = state.studyHealth.stats
+
+    if (approveTargetLog != null) {
+        val logItem = approveTargetLog!!
+        AlertDialog(
+            onDismissRequest = { approveTargetLog = null },
+            containerColor = CardDark,
+            title = { Text("تحويل يدوي إلى MEDBOT-JS", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "سيتم تحويل ${logItem.messageIds.size.coerceAtLeast(1)} رسالة من «${logItem.channelTitle}» مباشرة بدون تحميل إلى: ${cfg.target.ifBlank { "غير محدد" }}",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    StudyTextField(approveHeader, { approveHeader = it }, "ترويسة #سياق (اختياري)", maxLines = 2)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onApproveLog(logItem.id, approveHeader.trim().ifBlank { null })
+                        approveTargetLog = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusGreen, contentColor = Color(0xFF06131D))
+                ) {
+                    Text("تحويل الآن", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { approveTargetLog = null }) {
+                    Text("إلغاء", color = TextSecondary)
+                }
+            }
+        )
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = CardDark,
+                border = BorderStroke(1.dp, StatusGreen.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = StatusGreen, modifier = Modifier.size(18.dp))
+                        Text("عزل البوتات مفعّل ومحمي", color = StatusGreen, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                    Text(
+                        "• بوت النقل الخاص بتطبيق ناقل: @$transferBot (للملفات بين تليجرام ودرايف والتطبيق — غير ملموس وممنوع التحويل إليه).\n• بوت الأرشيف الدراسي (MEDBOT-JS): ${cfg.target.ifBlank { "اختر @username أو معرّف قناة /connect_input" }}.",
+                        color = TextSecondary,
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
+        }
+
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 StatTile("محوّل", "${stats.forwarded}", StatusGreen, Modifier.weight(1f))
@@ -386,6 +661,15 @@ private fun MedbotBridgeTab(
                 SwitchRow("إرسال ترويسة #سياق لـ MEDBOT", sendContext) { sendContext = it }
 
                 StudyTextField(target, { target = it }, "وجهة التحويل (@Bot أو -100... لقناة /connect_input)")
+                if (isTargetConflict) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "⚠️ تعارض محظور: لا يمكن استخدام بوت النقل (@$transferBot) كوجهة لـ MEDBOT-JS.",
+                        color = StatusRed,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     StudyTextField(minConf, { minConf = it }, "حد الثقة (0.85)", Modifier.weight(1f), KeyboardType.Decimal)
@@ -395,11 +679,43 @@ private fun MedbotBridgeTab(
                 Spacer(Modifier.height(8.dp))
                 Text("الوسائط المسموحة:", color = TextSecondary, fontSize = 12.sp)
                 Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(incVideo, { incVideo = !incVideo }, { Text("فيديو", fontSize = 11.sp) })
-                    FilterChip(incAudio, { incAudio = !incAudio }, { Text("صوت", fontSize = 11.sp) })
-                    FilterChip(incPhoto, { incPhoto = !incPhoto }, { Text("صور", fontSize = 11.sp) })
-                    FilterChip(incDoc, { incDoc = !incDoc }, { Text("ملفات", fontSize = 11.sp) })
-                    FilterChip(incLink, { incLink = !incLink }, { Text("روابط", fontSize = 11.sp) })
+                    FilterChip(selected = incVideo, onClick = { incVideo = !incVideo }, label = { Text("فيديو", fontSize = 11.sp) })
+                    FilterChip(selected = incAudio, onClick = { incAudio = !incAudio }, label = { Text("صوت", fontSize = 11.sp) })
+                    FilterChip(selected = incPhoto, onClick = { incPhoto = !incPhoto }, label = { Text("صور", fontSize = 11.sp) })
+                    FilterChip(selected = incDoc, onClick = { incDoc = !incDoc }, label = { Text("ملفات", fontSize = 11.sp) })
+                    FilterChip(selected = incLink, onClick = { incLink = !incLink }, label = { Text("روابط", fontSize = 11.sp) })
+                }
+
+                if (state.studyChannels.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (sourceChannelIds.isEmpty()) "قنوات التحويل (اختياري — تُستخدم القنوات المراقبة حالياً: ${state.studyHealth.monitoredCount})"
+                        else "قنوات التحويل المحددة (${sourceChannelIds.size}):",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    state.studyChannels.forEach { ch ->
+                        val checked = sourceChannelIds.contains(ch.id)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (checked) sourceChannelIds.remove(ch.id) else sourceChannelIds.add(ch.id)
+                                }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { on ->
+                                    if (on && !sourceChannelIds.contains(ch.id)) sourceChannelIds.add(ch.id)
+                                    else if (!on) sourceChannelIds.remove(ch.id)
+                                }
+                            )
+                            Text(ch.title, color = TextPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(8.dp))
@@ -424,11 +740,12 @@ private fun MedbotBridgeTab(
                                 includeAudio = incAudio,
                                 includePhotos = incPhoto,
                                 includeDocuments = incDoc,
-                                includeLinks = incLink
+                                includeLinks = incLink,
+                                sourceChannelIds = sourceChannelIds.toList()
                             )
                         )
                     },
-                    enabled = !state.studyBusy,
+                    enabled = !state.studyBusy && !isTargetConflict,
                     colors = ButtonDefaults.buttonColors(containerColor = BrandBlue, contentColor = Color(0xFF06131D)),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().height(42.dp)
@@ -443,6 +760,17 @@ private fun MedbotBridgeTab(
                     OutlinedButton(onClick = { onRunForward(true) }, enabled = !state.studyBusy, modifier = Modifier.weight(1f)) {
                         Text("إعادة فحص الأخيرة", color = BrandBlue, fontSize = 11.5.sp)
                     }
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onResetDedup,
+                    enabled = !state.studyBusy,
+                    border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = StatusAmber, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("إعادة ضبط ذاكرة الفحص (مؤشرات القنوات)", color = StatusAmber, fontSize = 11.5.sp)
                 }
             }
         }
@@ -517,6 +845,34 @@ private fun MedbotBridgeTab(
                     Text(log.snippet.ifBlank { log.fileName ?: "-" }, color = TextPrimary, fontSize = 12.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (log.reason.isNotBlank()) Text(log.reason, color = TextMuted, fontSize = 11.sp)
                     if (!log.contextHeader.isNullOrBlank()) Text(log.contextHeader, color = BrandBlue, fontSize = 11.sp)
+                    val canAction = log.id.isNotBlank() && log.status in listOf("review", "dry_run", "error") && log.channelId.isNotBlank() && log.messageIds.isNotEmpty()
+                    if (canAction) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    approveHeader = log.contextHeader.orEmpty()
+                                    approveTargetLog = log
+                                },
+                                enabled = !state.studyBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = StatusGreen, contentColor = Color(0xFF06131D)),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1f).height(34.dp)
+                            ) {
+                                Text("تحويل الآن لـ MEDBOT", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { onDismissLog(log.id) },
+                                enabled = !state.studyBusy,
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Text("تجاهل", color = TextSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -527,10 +883,14 @@ private fun MedbotBridgeTab(
 private fun StudySetupTab(
     state: MainUiState,
     onSaveKeys: (Int?, String, String, String, String) -> Unit,
+    onDeleteKey: (String, String) -> Unit,
+    onClearCooldown: () -> Unit,
     onSendCode: (String) -> Unit,
     onVerifyCode: (String, String, String?) -> Unit,
+    onLogoutTg: () -> Unit,
     onRefreshChannels: () -> Unit,
-    onSaveChannels: (List<String>) -> Unit
+    onSaveChannels: (List<String>) -> Unit,
+    onCancelPendingTasks: () -> Unit
 ) {
     var apiId by remember(state.studyHealth.telegramApiId) { mutableStateOf(state.studyHealth.telegramApiId?.toString().orEmpty()) }
     var apiHash by remember { mutableStateOf("") }
@@ -541,6 +901,7 @@ private fun StudySetupTab(
     var phone by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var pwd2fa by remember { mutableStateOf("") }
+    var confirmLogout by remember { mutableStateOf(false) }
 
     val selectedIds = remember(state.studyChannels) {
         mutableStateListOf<String>().apply {
@@ -548,22 +909,75 @@ private fun StudySetupTab(
         }
     }
 
+    if (confirmLogout) {
+        AlertDialog(
+            onDismissRequest = { confirmLogout = false },
+            containerColor = CardDark,
+            title = { Text("فصل حساب تليجرام الشخصي؟", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+            text = { Text("سيتم حذف جلسة القراءة الشخصية فقط. لن يتأثر بوت النقل (@${state.studyHealth.transferBotUsername}) ولا بيانات MEDBOT.", color = TextSecondary, fontSize = 12.5.sp) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmLogout = false
+                        onLogoutTg()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusRed, contentColor = Color.White)
+                ) {
+                    Text("فصل الجلسة")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLogout = false }) { Text("إلغاء", color = TextSecondary) }
+            }
+        )
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (state.studyHealth.floodWaitSeconds > 0) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StatusAmber.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "تهدئة تليجرام مفعّلة (${state.studyHealth.floodWaitSeconds} ث)",
+                            color = StatusAmber,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onClearCooldown, enabled = !state.studyBusy) {
+                            Text("إزالة التهدئة", color = BrandBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             RefinedCard {
                 Text("🔑 مفاتيح الربط (مشفرة بـ AES-256-GCM)", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Spacer(Modifier.height(4.dp))
-                val statusLine = buildString {
-                    append("Gemini: ${if (state.studyHealth.hasGemini) "✓" else "✗"}  •  ")
-                    append("Groq: ${if (state.studyHealth.hasGroq) "✓" else "✗"}  •  ")
-                    append("OpenRouter: ${if (state.studyHealth.hasOpenrouter) "✓" else "✗"}  •  ")
-                    append("MTProto: ${if (state.studyHealth.hasMtproto) "✓" else "✗"}")
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    KeyChip("Gemini", state.studyHealth.hasGemini, !state.studyBusy) { onDeleteKey("gemini", "مفتاح Gemini") }
+                    KeyChip("Groq", state.studyHealth.hasGroq, !state.studyBusy) { onDeleteKey("groq", "مفتاح Groq") }
+                    KeyChip("OpenRouter", state.studyHealth.hasOpenrouter, !state.studyBusy) { onDeleteKey("openrouter", "مفتاح OpenRouter") }
+                    KeyChip("API Hash", state.studyHealth.hasMtproto, !state.studyBusy) { onDeleteKey("telegram_api_hash", "Telegram API Hash") }
                 }
-                Text(statusLine, color = StatusGreen, fontSize = 11.5.sp)
                 Spacer(Modifier.height(8.dp))
                 StudyTextField(apiId, { apiId = it }, "Telegram API ID", keyboardType = KeyboardType.Number)
                 Spacer(Modifier.height(6.dp))
@@ -602,6 +1016,19 @@ private fun StudySetupTab(
                     color = if (state.studyHealth.telegramAuthorized) StatusGreen else TextMuted,
                     fontSize = 11.5.sp
                 )
+                if (state.studyHealth.telegramAuthorized) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { confirmLogout = true },
+                        enabled = !state.studyBusy,
+                        border = BorderStroke(1.dp, StatusRed.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Logout, contentDescription = null, tint = StatusRed, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("فصل حساب تليجرام الشخصي", color = StatusRed, fontSize = 12.sp)
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 StudyTextField(phone, { phone = it }, "رقم الهاتف مع رمز الدولة (+967...)", keyboardType = KeyboardType.Phone)
                 Spacer(Modifier.height(6.dp))
@@ -678,6 +1105,67 @@ private fun StudySetupTab(
                 }
             }
         }
+
+        item {
+            RefinedCard {
+                val hasQueued = state.studyTasks.any { it.status == "queued" }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("☁️ المهام السحابية الأخيرة (${state.studyTasks.size})", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                    if (hasQueued) {
+                        TextButton(onClick = onCancelPendingTasks, enabled = !state.studyBusy) {
+                            Text("إلغاء المعلّقة", color = StatusRed, fontSize = 11.5.sp)
+                        }
+                    }
+                }
+                if (state.studyTasks.isEmpty()) {
+                    Text("لا توجد مهام سحابية مسجلة حالياً.", color = TextMuted, fontSize = 12.sp)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.studyTasks.forEach { t ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(taskActionLabel(t.action), color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    if (!t.errorAr.isNullOrBlank()) {
+                                        Text(t.errorAr, color = StatusRed, fontSize = 10.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                BadgePill(taskStatusLabel(t.status), taskStatusColor(t.status))
+                            }
+                            HorizontalDivider(color = CardBorder)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyChip(label: String, saved: Boolean, enabled: Boolean, onDelete: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (saved) StatusGreen.copy(alpha = 0.14f) else CardElevated,
+        border = BorderStroke(1.dp, if (saved) StatusGreen.copy(alpha = 0.45f) else CardBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text("$label: ${if (saved) "✓" else "✗"}", color = if (saved) StatusGreen else TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            if (saved) {
+                Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = "حذف $label",
+                    tint = StatusRed,
+                    modifier = Modifier.size(14.dp).clickable(enabled = enabled, onClick = onDelete)
+                )
+            }
+        }
     }
 }
 
@@ -694,7 +1182,7 @@ private fun StatTile(label: String, value: String, color: Color, modifier: Modif
 @Composable
 private fun BadgePill(text: String, color: Color) {
     Surface(shape = RoundedCornerShape(999.dp), color = color.copy(alpha = 0.14f), border = BorderStroke(1.dp, color.copy(alpha = 0.4f))) {
-        Text(text, color = color, fontSize = 10.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp), maxLines = 1)
+        Text(text, color = color, fontSize = 10.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -759,5 +1247,31 @@ private fun forwardStatusColor(s: String): Color = when (s) {
     "dry_run" -> BrandBlue
     "review" -> StatusAmber
     "error" -> StatusRed
+    else -> TextMuted
+}
+
+private fun taskActionLabel(a: String): String = when (a) {
+    "send_code" -> "إرسال رمز تليجرام"
+    "verify_code" -> "تأكيد دخول تليجرام"
+    "refresh_channels" -> "تحديث قائمة القنوات"
+    "sync_events" -> "مزامنة المواعيد"
+    "forward_run" -> "فحص وتحويل لـ MEDBOT"
+    "forward_one" -> "تحويل يدوي لـ MEDBOT"
+    else -> a
+}
+
+private fun taskStatusLabel(s: String): String = when (s) {
+    "queued" -> "بالانتظار"
+    "running" -> "قيد التنفيذ"
+    "completed" -> "مكتملة"
+    "failed" -> "فشلت/ملغاة"
+    else -> s
+}
+
+private fun taskStatusColor(s: String): Color = when (s) {
+    "completed" -> StatusGreen
+    "running" -> BrandBlue
+    "queued" -> StatusAmber
+    "failed" -> StatusRed
     else -> TextMuted
 }

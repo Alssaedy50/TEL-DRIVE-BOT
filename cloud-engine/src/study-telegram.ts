@@ -3,6 +3,7 @@ import { NewMessage, NewMessageEvent } from 'telegram/events/index.js';
 import { computeCheck } from 'telegram/Password.js';
 import { StringSession } from 'telegram/sessions/index.js';
 import { decryptSecret } from './crypto.js';
+import { getBotUsername } from './telegram-engine.js';
 import {
   AiKeys,
   analyzeStudyContent,
@@ -23,6 +24,7 @@ import {
   setLastForwardedMsgId,
   setLastScannedMsgId,
   StudyTask,
+  updateForwardLog,
   updateStudySecrets,
   updateStudyTask,
 } from './study-store.js';
@@ -450,9 +452,23 @@ class StudyTelegramService {
     return new Set(studyCfg.monitoredChannels.map((c) => String(c.id)));
   }
 
+  public assertNotTransferBot(targetRaw: string): void {
+    const cleaned = targetRaw.trim().replace(/^@/, '').toLowerCase();
+    const transferBot = (getBotUsername() || process.env.TELEGRAM_BOT_USERNAME || 'UMED_TD_bot')
+      .trim()
+      .replace(/^@/, '')
+      .toLowerCase();
+    if (cleaned && transferBot && cleaned === transferBot) {
+      throw new Error(
+        `لا يمكن تعيين بوت النقل الخاص بتطبيق ناقل (@${transferBot}) كوجهة لتحويل MEDBOT-JS! اختر @username بوت MEDBOT أو معرّف قناة /connect_input.`
+      );
+    }
+  }
+
   private async resolveTargetEntity(client: TelegramClient, targetRaw: string): Promise<any> {
     const cleaned = targetRaw.trim();
     if (!cleaned) throw new Error('يرجى تحديد وجهة التحويل (@username أو معرف القناة/القروب).');
+    this.assertNotTransferBot(cleaned);
     if (/^-?\d+$/.test(cleaned)) {
       return client.getEntity(Number(cleaned));
     }
@@ -1134,6 +1150,15 @@ class StudyTelegramService {
             Number(task.payload?.limit || 15),
             Boolean(task.payload?.force)
           );
+        } else if (task.action === 'forward_one') {
+          result = await this.forwardSingleManual({
+            channelId: String(task.payload?.channelId || ''),
+            messageIds: Array.isArray(task.payload?.messageIds)
+              ? task.payload!.messageIds.map(Number)
+              : [],
+            contextHeader: task.payload?.contextHeader || null,
+            logId: task.payload?.logId || undefined,
+          });
         }
         await updateStudyTask(task.id, { status: 'completed', result, errorAr: null });
       } catch (err) {
@@ -1144,6 +1169,60 @@ class StudyTelegramService {
       }
     }
     return processed;
+  }
+
+  public async forwardSingleManual(params: {
+    channelId: string;
+    messageIds: number[];
+    contextHeader?: string | null;
+    logId?: string;
+  }): Promise<{ status: string; count: number; target: string }> {
+    const fwdCfg = await getForwardConfig();
+    const target = fwdCfg.target.trim();
+    if (!target) {
+      throw new Error('يرجى تحديد وجهة التحويل (بوت MEDBOT أو قناة /connect_input) أولاً.');
+    }
+    const ids = params.messageIds.filter((n) => Number.isFinite(n) && n > 0);
+    if (!params.channelId || !ids.length) {
+      throw new Error('بيانات الرسالة المطلوب تحويلها غير مكتملة.');
+    }
+    const client = await this.getClient();
+    if (!(await client.isUserAuthorized())) {
+      throw new Error('الحساب الشخصي غير مسجل الدخول في تليجرام.');
+    }
+    return this.runForwardExclusive(async () => {
+      const dest = await this.resolveTargetEntity(client, target);
+      const header = (params.contextHeader || '').trim();
+      if (header) {
+        const formatted = header.startsWith('#سياق') || header.startsWith('#دفعة') ? header : `#سياق ${header}`;
+        await client.sendMessage(dest, { message: formatted });
+        await this.sleep(800);
+      }
+      await client.forwardMessages(dest, {
+        messages: ids,
+        fromPeer: Number(params.channelId),
+      });
+      await Promise.all(ids.map((id) => markMsgForwarded(params.channelId, id, 'forwarded')));
+      if (params.logId) {
+        await updateForwardLog(params.logId, {
+          status: 'forwarded',
+          reason: 'تم التحويل يدوياً بموافقة المشرف من التطبيق ✓',
+          contextHeader: header
+            ? header.startsWith('#سياق') || header.startsWith('#دفعة')
+              ? header
+              : `#سياق ${header}`
+            : null,
+          target,
+        });
+      }
+      await this.sleep(Math.max(1, Math.min(fwdCfg.delaySeconds, 30)) * 1000);
+      return { status: 'forwarded', count: ids.length, target };
+    });
+  }
+
+  public async logout(): Promise<void> {
+    await updateStudySecrets({ telegramSession: '', phoneCodeHashes: {} });
+    await this.resetClient();
   }
 }
 

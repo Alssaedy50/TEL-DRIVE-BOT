@@ -1826,6 +1826,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val channels = api.getStudyChannels()
                 val fwdCfg = api.getStudyForwardConfig()
                 val logs = api.getStudyForwardLogs()
+                val tasks = runCatching { api.getStudyTasks() }.getOrDefault(emptyList())
                 studyAlarmStore.saveCachedEvents(events)
                 val scheduled = StudyNotificationHelper.scheduleAllAlarms(getApplication(), events, localSettings)
                 _state.update {
@@ -1835,6 +1836,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         studyChannels = channels,
                         studyForwardConfig = fwdCfg,
                         studyForwardLogs = logs,
+                        studyTasks = tasks,
                         studyBusy = false
                     )
                 }
@@ -1911,6 +1913,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (res.has("forwarded")) {
                             return "فُحصت ${res.optInt("processed")} • حُوِّلت ${res.optInt("forwarded")} • معاينة ${res.optInt("dry_run")} • مراجعة ${res.optInt("review")}."
                         }
+                        if (st == "forwarded" && res.has("count")) {
+                            return "تم تحويل ${res.optInt("count")} رسالة يدوياً إلى ${res.optString("target")} ✓"
+                        }
                     }
                     return successLabel
                 }
@@ -1921,6 +1926,173 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         return "أُرسلت المهمة للعامل السحابي وتعمل في الخلفية الآن — حدّث بعد لحظات."
+    }
+
+    fun addStudyEvent(
+        eventType: String,
+        course: String,
+        title: String,
+        date: String?,
+        startTime: String?,
+        endTime: String?,
+        locationOrLink: String?,
+        notes: String,
+        isUrgent: Boolean
+    ) {
+        if (title.isBlank()) {
+            showMessage("أدخل عنوان الموعد أولاً.")
+            return
+        }
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.addStudyEvent(eventType, course, title, date, startTime, endTime, locationOrLink, notes, isUrgent)
+                _state.update { it.copy(studyBusy = false, messageAr = "تمت إضافة الموعد وتحديث المنبهات ✓") }
+                refreshStudyAssistant()
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّرت إضافة الموعد.") }
+            }
+        }
+    }
+
+    fun analyzeStudyDirect(channelTitle: String, text: String, fileUri: Uri?) {
+        if (text.isBlank() && fileUri == null) {
+            showMessage("أدخل نصاً أو اختر صورة جدول/ملف PDF أولاً.")
+            return
+        }
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                var b64: String? = null
+                var mime: String? = null
+                var fName: String? = null
+                if (fileUri != null) {
+                    val resolver = getApplication<Application>().contentResolver
+                    val tuple = withContext(Dispatchers.IO) {
+                        val detectedMime = resolver.getType(fileUri) ?: "image/jpeg"
+                        var displayName = "attachment"
+                        resolver.query(fileUri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) displayName = c.getString(0) ?: displayName
+                        }
+                        val bytes = resolver.openInputStream(fileUri)?.use { it.readBytes() }
+                            ?: throw ApiException("تعذّر قراءة الملف المختار.")
+                        if (bytes.size > 2_800_000) {
+                            throw ApiException("حجم الملف يتجاوز 2.8 ميجابايت للتحليل المباشر. اختر صورة أو PDF أصغر.")
+                        }
+                        Triple(
+                            android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP),
+                            detectedMime,
+                            displayName
+                        )
+                    }
+                    b64 = tuple.first
+                    mime = tuple.second
+                    fName = tuple.third
+                }
+                val resp = api.analyzeStudyDirect(channelTitle, text, b64, mime, fName)
+                val count = resp.optInt("count", 0)
+                val prov = resp.optString("provider", "")
+                val msg = if (count > 0) {
+                    "تم استخراج وحفظ $count موعد دراسي عبر $prov ✓"
+                } else {
+                    "لم يُكتشف موعد دراسي جديد في المحتوى ($prov)."
+                }
+                _state.update { it.copy(studyBusy = false, messageAr = msg) }
+                refreshStudyAssistant()
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر تحليل المحتوى.") }
+            }
+        }
+    }
+
+    fun deleteStudyKey(keyName: String, labelAr: String) {
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.deleteStudyKey(keyName)
+                val health = api.getStudyHealth()
+                _state.update { it.copy(studyBusy = false, studyHealth = health, messageAr = "تم حذف $labelAr ✓") }
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر حذف المفتاح.") }
+            }
+        }
+    }
+
+    fun clearStudyCooldown() {
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.clearStudyCooldown()
+                val health = api.getStudyHealth()
+                _state.update { it.copy(studyBusy = false, studyHealth = health, messageAr = "تمت إزالة التهدئة ✓") }
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّرت إزالة التهدئة.") }
+            }
+        }
+    }
+
+    fun logoutStudyTg() {
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.logoutStudyTg()
+                _state.update { it.copy(studyBusy = false, messageAr = "تم فصل حساب تليجرام الشخصي وحذف الجلسة ✓") }
+                refreshStudyAssistant()
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر فصل الحساب.") }
+            }
+        }
+    }
+
+    fun resetStudyForwardDedup() {
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                api.resetStudyForwardDedup()
+                _state.update { it.copy(studyBusy = false, messageAr = "تمت إعادة ضبط ذاكرة الفحص ✓ يمكنك إعادة فحص القنوات الآن.") }
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّرت إعادة الضبط.") }
+            }
+        }
+    }
+
+    fun approveStudyForwardLog(logId: String, contextHeader: String?) {
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                val resp = api.approveStudyForwardLog(logId, contextHeader)
+                val msg = awaitStudyTaskIfQueued(resp, "تم التحويل اليدوي إلى MEDBOT ✓")
+                _state.update { it.copy(studyBusy = false, messageAr = msg) }
+                refreshStudyAssistant()
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر التحويل اليدوي.") }
+            }
+        }
+    }
+
+    fun dismissStudyForwardLog(logId: String) {
+        viewModelScope.launch {
+            runCatching {
+                api.dismissStudyForwardLog(logId)
+                refreshStudyAssistant()
+                showMessage("تم تجاهل العنصر ✓")
+            }.onFailure { err ->
+                showMessage((err as? ApiException)?.messageAr ?: "تعذّر تحديث السجل.")
+            }
+        }
+    }
+
+    fun cancelPendingStudyTasks() {
+        _state.update { it.copy(studyBusy = true) }
+        viewModelScope.launch {
+            runCatching {
+                val cancelled = api.cancelPendingStudyTasks()
+                _state.update { it.copy(studyBusy = false, messageAr = "تم إلغاء $cancelled مهمة معلّقة ✓") }
+                refreshStudyAssistant()
+            }.onFailure { err ->
+                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر إلغاء المهام.") }
+            }
+        }
     }
 
     fun sendStudyTgCode(phone: String) {

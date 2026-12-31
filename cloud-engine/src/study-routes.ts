@@ -6,18 +6,24 @@ import {
   evaluateMessageForForward,
 } from './study-ai.js';
 import {
+  cancelQueuedStudyTasks,
   clearForwardLogs,
   deleteStudyEvent,
+  deleteStudySecretKey,
   getForwardConfig,
   getForwardStats,
   getStudyConfig,
   listForwardLogs,
+  listRecentStudyTasks,
   listStudyEvents,
+  resetForwardCursors,
   saveForwardConfig,
   saveStudyEvent,
+  updateForwardLog,
   updateStudySecrets,
 } from './study-store.js';
 import { studyTelegramService } from './study-telegram.js';
+import { getBotUsername } from './telegram-engine.js';
 
 /**
  * Owner-only (/api/study/*) router powering StudyAlert & MEDBOT-JS smart forwarding.
@@ -37,10 +43,16 @@ studyRouter.get('/health', async (_req, res) => {
     ]);
     const hasAi = Boolean(cfg.geminiApiKey || cfg.groqApiKey || cfg.openrouterApiKey);
     const hasMtproto = Boolean(cfg.telegramApiId && cfg.telegramApiHash);
+    const transferBotUsername = (getBotUsername() || process.env.TELEGRAM_BOT_USERNAME || 'UMED_TD_bot').replace(/^@/, '');
     res.json({
       ok: true,
+      transferBotUsername,
       hasAi,
+      hasGemini: Boolean(cfg.geminiApiKey),
+      hasGroq: Boolean(cfg.groqApiKey),
+      hasOpenrouter: Boolean(cfg.openrouterApiKey),
       hasMtproto,
+      telegramApiId: cfg.telegramApiId || null,
       telegramAuthorized: authorized,
       monitoredCount: cfg.monitoredChannels.length,
       aiStatus: cfg.lastAiStatus,
@@ -248,7 +260,8 @@ studyRouter.get('/forward/config', async (_req, res) => {
       getForwardStats(),
       studyTelegramService.getSafetyStatus(),
     ]);
-    res.json({ config, stats, safety });
+    const transferBotUsername = (getBotUsername() || process.env.TELEGRAM_BOT_USERNAME || 'UMED_TD_bot').replace(/^@/, '');
+    res.json({ config, transferBotUsername, stats, safety });
   } catch (err) {
     res.status(500).json({ errorAr: (err as Error).message });
   }
@@ -256,6 +269,10 @@ studyRouter.get('/forward/config', async (_req, res) => {
 
 studyRouter.post('/forward/config', async (req, res) => {
   try {
+    const targetCandidate = String(req.body?.target || '').trim();
+    if (targetCandidate) {
+      studyTelegramService.assertNotTransferBot(targetCandidate);
+    }
     const saved = await saveForwardConfig(req.body || {});
     if (saved.enabled && (await studyTelegramService.isAuthorized())) {
       await studyTelegramService.startRealtimeListener();
@@ -339,6 +356,147 @@ studyRouter.delete('/forward/logs', async (_req, res) => {
     await clearForwardLogs();
     const stats = await getForwardStats();
     res.json({ ok: true, stats });
+  } catch (err) {
+    res.status(400).json({ errorAr: (err as Error).message });
+  }
+});
+
+studyRouter.post('/auth/logout', async (_req, res) => {
+  try {
+    await studyTelegramService.logout();
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ errorAr: (err as Error).message });
+  }
+});
+
+studyRouter.post('/cooldown/clear', async (_req, res) => {
+  try {
+    await updateStudySecrets({ cooldownUntil: 0 });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ errorAr: (err as Error).message });
+  }
+});
+
+studyRouter.post('/events', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const title = String(b.title || '').trim();
+    if (!title) {
+      res.status(400).json({ errorAr: 'عنوان الموعد مطلوب.' });
+      return;
+    }
+    const ev = await saveStudyEvent({
+      channelId: String(b.channelId || 'manual'),
+      channelTitle: String(b.channelTitle || 'إضافة يدوية'),
+      messageId: Number(b.messageId || Date.now()),
+      eventType: ['lecture', 'exam', 'assignment', 'cancellation', 'announcement'].includes(String(b.eventType))
+        ? b.eventType
+        : 'announcement',
+      course: String(b.course || 'عام').trim(),
+      title,
+      date: b.date ? String(b.date).trim() : null,
+      startTime: b.startTime ? String(b.startTime).trim() : null,
+      endTime: b.endTime ? String(b.endTime).trim() : null,
+      locationOrLink: b.locationOrLink ? String(b.locationOrLink).trim() : null,
+      notes: String(b.notes || '').trim(),
+      rawText: String(b.rawText || title).trim(),
+      isUrgent: Boolean(b.isUrgent),
+    });
+    res.json({ ok: true, event: ev });
+  } catch (err) {
+    res.status(400).json({ errorAr: (err as Error).message });
+  }
+});
+
+studyRouter.delete('/config/key/:name', async (req, res) => {
+  try {
+    const keyName = String(req.params.name || '').trim().toLowerCase();
+    const allowed = ['gemini', 'groq', 'openrouter', 'telegram_api_hash', 'telegram_session'] as const;
+    if (!(allowed as readonly string[]).includes(keyName)) {
+      res.status(400).json({ errorAr: 'اسم المفتاح غير صالح.' });
+      return;
+    }
+    await deleteStudySecretKey(keyName as (typeof allowed)[number]);
+    if (keyName === 'telegram_api_hash' || keyName === 'telegram_session') {
+      await studyTelegramService.resetClient();
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ errorAr: (err as Error).message });
+  }
+});
+
+studyRouter.post('/forward/reset-dedup', async (_req, res) => {
+  try {
+    await resetForwardCursors();
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ errorAr: (err as Error).message });
+  }
+});
+
+studyRouter.post('/forward/logs/:id/approve', async (req, res) => {
+  try {
+    const logId = String(req.params.id || '');
+    const logs = await listForwardLogs(150);
+    const logDoc = logs.find((l) => l.id === logId);
+    if (!logDoc) {
+      res.status(404).json({ errorAr: 'السجل غير موجود.' });
+      return;
+    }
+    const ctxHdr =
+      typeof req.body?.contextHeader === 'string' && req.body.contextHeader.trim()
+        ? req.body.contextHeader.trim()
+        : logDoc.contextHeader;
+    const msgIds = Array.isArray(logDoc.messageIds) && logDoc.messageIds.length
+      ? logDoc.messageIds.map(Number)
+      : [Number(logDoc.messageId || 0)].filter((n) => n > 0);
+    const result = await studyTelegramService.forwardSingleManual({
+      channelId: String(logDoc.channelId || ''),
+      messageIds: msgIds,
+      contextHeader: ctxHdr,
+      logId,
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ errorAr: (err as Error).message });
+  }
+});
+
+studyRouter.post('/forward/logs/:id/dismiss', async (req, res) => {
+  try {
+    const logId = String(req.params.id || '');
+    await updateForwardLog(logId, { status: 'skipped', reason: 'تم التجاهل يدوياً من التطبيق' });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ errorAr: (err as Error).message });
+  }
+});
+
+studyRouter.get('/tasks', async (_req, res) => {
+  try {
+    const tasks = await listRecentStudyTasks(10);
+    res.json({
+      tasks: tasks.map((t) => ({
+        id: t.id,
+        action: t.action,
+        status: t.status,
+        errorAr: t.errorAr || null,
+        createdAt: t.createdAt,
+        updatedAt: t.updatedAt,
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ errorAr: (err as Error).message });
+  }
+});
+
+studyRouter.delete('/tasks/pending', async (_req, res) => {
+  try {
+    const cancelled = await cancelQueuedStudyTasks();
+    res.json({ ok: true, cancelled });
   } catch (err) {
     res.status(400).json({ errorAr: (err as Error).message });
   }

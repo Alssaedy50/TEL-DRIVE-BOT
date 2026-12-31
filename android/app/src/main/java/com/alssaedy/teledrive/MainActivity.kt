@@ -273,18 +273,27 @@ class MainActivity : ComponentActivity() {
                                 onDismiss = { openStudyRequested.value = false },
                                 onRefresh = viewModel::refreshStudyAssistant,
                                 onSyncEvents = viewModel::syncStudyEventsNow,
+                                onAddEvent = viewModel::addStudyEvent,
+                                onAnalyzeDirect = viewModel::analyzeStudyDirect,
                                 onDeleteEvent = viewModel::deleteStudyEvent,
                                 onSaveAlarmSettings = viewModel::saveStudyAlarmSettings,
                                 onTestAlarm = viewModel::sendStudyTestAlarm,
                                 onSaveKeys = viewModel::saveStudyKeys,
+                                onDeleteKey = viewModel::deleteStudyKey,
+                                onClearCooldown = viewModel::clearStudyCooldown,
                                 onSendTgCode = viewModel::sendStudyTgCode,
                                 onVerifyTgCode = viewModel::verifyStudyTgCode,
+                                onLogoutTg = viewModel::logoutStudyTg,
                                 onRefreshChannels = viewModel::refreshStudyChannels,
                                 onSaveChannels = viewModel::saveStudyChannels,
                                 onSaveForwardConfig = viewModel::saveStudyForwardConfig,
+                                onResetForwardDedup = viewModel::resetStudyForwardDedup,
                                 onRunForwardNow = viewModel::runStudyForwardNow,
                                 onTestForwardFilter = viewModel::testStudyForwardFilter,
-                                onClearForwardLogs = viewModel::clearStudyForwardLogs
+                                onApproveForwardLog = viewModel::approveStudyForwardLog,
+                                onDismissForwardLog = viewModel::dismissStudyForwardLog,
+                                onClearForwardLogs = viewModel::clearStudyForwardLogs,
+                                onCancelPendingTasks = viewModel::cancelPendingStudyTasks
                             )
                         }
                         activePdfViewer?.let { (pdfUri, pdfTitle) ->
