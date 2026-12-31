@@ -119,7 +119,7 @@ fun DriveFoldersScreen(
         AlertDialog(
             onDismissRequest = { showNewFolderDialog = false },
             containerColor = CardDark,
-            title = { Text(if (openFolder != null) "مجلد فرعي جديد" else "مجلد جديد", style = MaterialTheme.typography.titleMedium, color = TextPrimary) },
+            title = { Text(if (state.currentDriveFolder != null) "مجلد فرعي جديد" else "مجلد جديد", style = MaterialTheme.typography.titleMedium, color = TextPrimary) },
             text = {
                 OutlinedTextField(
                     value = newFolderName,
