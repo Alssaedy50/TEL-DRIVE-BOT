@@ -35,11 +35,14 @@ import {
   startTelegramEngine,
   stopTelegramEngine,
 } from './telegram-engine.js';
+import { studyRouter } from './study-routes.js';
+import { studyTelegramService } from './study-telegram.js';
 import { JobDestination, MediaQuality, UserSettings } from './types.js';
 
 const app = express();
 app.use(helmet());
 app.use(cors({ origin: false })); // Native Android app only — no browser CORS needed
+app.use('/api/study/analyze', express.json({ limit: '25mb' }));
 app.use(express.json({ limit: '2mb' }));
 
 // Public health endpoint for keep-alive pings (returns zero sensitive info)
@@ -302,6 +305,8 @@ app.delete('/api/admin/members/:email', requireAdmin, async (req, res) => {
   }
 });
 
+app.use('/api/study', studyRouter);
+
 async function bootstrap(): Promise<void> {
   assertStartupConfig();
   initFirebaseAdmin();
@@ -333,8 +338,19 @@ async function bootstrap(): Promise<void> {
     }
   );
 
+  // Non-blocking startup of owner-only personal-account study reader & MEDBOT forwarder
+  void studyTelegramService
+    .isAuthorized()
+    .then(async (ok) => {
+      if (ok) await studyTelegramService.startRealtimeListener();
+    })
+    .catch((err) => {
+      console.warn('[StudyTelegram] Startup listener skipped:', (err as Error).message);
+    });
+
   const shutdown = async () => {
     console.log('[Engine] Shutting down gracefully...');
+    await studyTelegramService.resetClient().catch(() => {});
     await stopTelegramEngine();
     server.close(() => process.exit(0));
   };
