@@ -203,6 +203,18 @@ fun DocumentStudioScreen(
         return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     }
 
+    fun shareFile(file: File) {
+        runCatching {
+            val isPdf = file.name.endsWith(".pdf", ignoreCase = true)
+            val share = Intent(Intent.ACTION_SEND).apply {
+                type = if (isPdf) "application/pdf" else "application/zip"
+                putExtra(Intent.EXTRA_STREAM, fileToContentUri(file))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(share, "مشاركة ${file.name}"))
+        }.onFailure { onMessage("تعذّر مشاركة الملف.") }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -704,7 +716,7 @@ fun DocumentStudioScreen(
                 }
 
                 if (showExportImgDialog && editPdfUri != null) {
-                    val selIndices = editPages.filter { it.selected }.map { it.originalIndex }
+                    val selIndices: List<Int> = editPages.filter { it.selected }.map { it.sourceIndex }
                     val countToExport = if (selIndices.isNotEmpty()) selIndices.size else editPages.size
                     AlertDialog(
                         onDismissRequest = { showExportImgDialog = false },
