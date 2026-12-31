@@ -446,7 +446,7 @@ object DocumentStudioEngine {
                         val start = (firstIdx - 24).coerceAtLeast(0)
                         val end = (firstIdx + normQuery.length + 42).coerceAtMost(raw.length)
                         val snippet = raw.substring(start, end)
-                            .replace(Regex("\s+"), " ")
+                            .replace(Regex("\\s+"), " ")
                             .trim()
                         results.add(PdfSearchMatch(pageIndex = p - 1, matchCount = count, snippet = snippet))
                     }

@@ -1849,7 +1849,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         val dir = File(getApplication<Application>().cacheDir, "studio_browser_imgs")
                         if (!dir.exists()) dir.mkdirs()
-                        val safeName = title.replace(Regex("[^a-zA-Z0-9_\-\u0600-\u06FF]+"), "_").take(28).ifBlank { "img" }
+                        val safeName = title.replace(Regex("[^a-zA-Z0-9_\\-\\u0600-\\u06FF]+"), "_").take(28).ifBlank { "img" }
                         val outFile = File(dir, "${safeName}_${System.currentTimeMillis()}$ext")
                         body.byteStream().use { ins -> outFile.outputStream().use { ins.copyTo(it, 32 * 1024) } }
                         if (outFile.length() <= 0L) error("empty file")
