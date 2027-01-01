@@ -420,6 +420,9 @@ class StudyTelegramService {
     if (meta.kind === 'empty' || meta.kind === 'sticker' || meta.kind === 'gif' || meta.kind === 'poll') {
       return `استبعاد تلقائي: نوع غير مطلوب (${meta.kind})`;
     }
+    if (meta.kind === 'text') {
+      return 'استبعاد تلقائي: رسالة نصية فقط (MEDBOT يستقبل الداتا والوسائط فقط)';
+    }
     if (meta.kind === 'video' && !fwdCfg.includeVideos) return 'استبعاد تلقائي: تم تعطيل الفيديوهات';
     if ((meta.kind === 'audio' || meta.kind === 'voice') && !fwdCfg.includeAudio) {
       return 'استبعاد تلقائي: تم تعطيل الصوتيات';

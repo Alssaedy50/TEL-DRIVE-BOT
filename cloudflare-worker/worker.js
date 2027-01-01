@@ -3717,8 +3717,26 @@ export default {
             const body = await request.json().catch(() => ({}));
             const [cfg, fwd] = await Promise.all([getEdgeStudyCfg(), getEdgeFwdCfg()]);
             const rules = typeof body.excludeRules === 'string' ? body.excludeRules : fwd.excludeRules;
+            const testKind = String(body.mediaKind || 'text').trim().toLowerCase();
+            const testText = String(body.text || '').trim();
+            const hasUrl = /https?:\/\//i.test(testText);
+            if (testKind === 'text' && !hasUrl) {
+              return jsonResp({
+                decision: {
+                  decision: 'skip',
+                  confidence: 1.0,
+                  reason: 'استبعاد تلقائي: رسالة نصية فقط (MEDBOT يستقبل الداتا والوسائط فقط)',
+                  category: 'announcement',
+                  level: null, term: null, block: null, course: null, teachingMode: null, instructor: null, tags: []
+                },
+                effectiveAction: 'skip',
+                contextHeader: null,
+                provider: 'Rule',
+                model: 'data-only'
+              });
+            }
             const prompt =
-              `أنت نظام فلترة وتصنيف أكاديمي فائق الدقة لطلاب الطب لتقييم تحويل الرسالة إلى بوت MEDBOT.\n` +
+              `أنت نظام فلترة وتصنيف أكاديمي فائق الدقة لطلاب الطب لتقييم تحويل الداتا والملفات إلى بوت MEDBOT (يُستبعد النص المجرد بدون ملف أو وسيط أو رابط داتا).\n` +
               `القناة: ${String(body.channelTitle || 'قناة طبية')}\n` +
               `النوع: ${String(body.mediaKind || 'text')}\n` +
               `الملف: ${String(body.fileName || 'غير متاح')}\n` +

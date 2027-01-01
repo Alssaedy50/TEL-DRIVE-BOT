@@ -229,7 +229,15 @@ fun StudyAssistantDialog(
                                 Icon(Icons.Rounded.VerifiedUser, contentDescription = "حالة العزل", tint = StatusGreen, modifier = Modifier.size(19.dp))
                             }
                             IconButton(onClick = onRefresh, enabled = !state.studyBusy, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "تحديث", tint = BrandBlue, modifier = Modifier.size(19.dp))
+                                if (state.studyBusy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(17.dp),
+                                        strokeWidth = 2.dp,
+                                        color = BrandBlue
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "تحديث", tint = BrandBlue, modifier = Modifier.size(19.dp))
+                                }
                             }
                             IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Rounded.Close, contentDescription = "إغلاق", tint = TextSecondary, modifier = Modifier.size(19.dp))
@@ -246,12 +254,29 @@ fun StudyAssistantDialog(
                 }
             }
 
-                if (state.studyBusy) {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().height(2.5.dp),
-                        color = BrandBlue,
-                        trackColor = CardBorder
-                    )
+                if (state.studyBusy && !state.studyStepLabel.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(BrandBlue.copy(alpha = 0.12f))
+                            .padding(horizontal = 14.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 1.8.dp,
+                            color = BrandBlue
+                        )
+                        Text(
+                            text = state.studyStepLabel,
+                            color = BrandBlue,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -747,7 +772,7 @@ private fun MedbotBridgeTab(
                                 StudyTextField(minConf, { minConf = it }, "حد الثقة", Modifier.weight(1f), KeyboardType.Decimal, forceLtr = true)
                                 StudyTextField(delaySec, { delaySec = it }, "المهلة (ث)", Modifier.weight(1f), KeyboardType.Number, forceLtr = true)
                             }
-                            Text("الوسائط المسموحة:", color = TextSecondary, fontSize = 12.sp)
+                            Text("الداتا المسموحة (يُستبعد النص المجرد تلقائياً):", color = TextSecondary, fontSize = 11.5.sp)
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 MediaToggleChip("فيديو", incVideo, { incVideo = !incVideo }, Modifier.weight(1f))
                                 MediaToggleChip("صوت", incAudio, { incAudio = !incAudio }, Modifier.weight(1f))

@@ -24,6 +24,7 @@ import java.io.ByteArrayOutputStream
 
 data class StudyAssistantUiState(
     val studyBusy: Boolean = false,
+    val studyStepLabel: String? = null,
     val healthChecking: Boolean = false,
     val gatewayLatencyMs: Long? = null,
     val gatewayReachable: Boolean? = null,
@@ -127,7 +128,7 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
                 _state.update {
                     it.copy(
                         gatewayReachable = false,
-                        studyBusy = false,
+                        studyBusy = false, studyStepLabel = null,
                         messageAr = msg
                     )
                 }
@@ -171,9 +172,9 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
             runCatching {
                 api.saveStudyConfig(apiId, apiHash, gemini, groq, openrouter)
                 val health = api.getStudyHealth()
-                _state.update { it.copy(studyBusy = false, studyHealth = health, messageAr = "تم حفظ وتشفير المفاتيح في السحابة ✓") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, studyHealth = health, messageAr = "تم حفظ وتشفير المفاتيح في السحابة ✓") }
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر حفظ المفاتيح.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر حفظ المفاتيح.") }
             }
         }
     }
@@ -233,10 +234,10 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
         viewModelScope.launch {
             runCatching {
                 api.addStudyEvent(eventType, course, title, date, startTime, endTime, locationOrLink, notes, isUrgent)
-                _state.update { it.copy(studyBusy = false, messageAr = "تمت إضافة الموعد وتحديث المنبهات ✓") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = "تمت إضافة الموعد وتحديث المنبهات ✓") }
                 refreshStudyAssistant()
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّرت إضافة الموعد.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّرت إضافة الموعد.") }
             }
         }
     }
@@ -246,7 +247,7 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
             showMessage("أدخل نصاً أو اختر صورة جدول/ملف PDF أولاً.")
             return
         }
-        _state.update { it.copy(studyBusy = true) }
+        _state.update { it.copy(studyBusy = true, studyStepLabel = "جارٍ التحليل بالذكاء الاصطناعي...") }
         viewModelScope.launch {
             runCatching {
                 var b64: String? = null
@@ -313,10 +314,10 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
                 } else {
                     "لم يُكتشف موعد دراسي جديد في المحتوى ($prov)."
                 }
-                _state.update { it.copy(studyBusy = false, messageAr = msg) }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = msg) }
                 refreshStudyAssistant()
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر تحليل المحتوى.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر تحليل المحتوى.") }
             }
         }
     }
@@ -327,9 +328,9 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
             runCatching {
                 api.deleteStudyKey(keyName)
                 val health = api.getStudyHealth()
-                _state.update { it.copy(studyBusy = false, studyHealth = health, messageAr = "تم حذف $labelAr ✓") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, studyHealth = health, messageAr = "تم حذف $labelAr ✓") }
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر حذف المفتاح.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر حذف المفتاح.") }
             }
         }
     }
@@ -340,9 +341,9 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
             runCatching {
                 api.clearStudyCooldown()
                 val health = api.getStudyHealth()
-                _state.update { it.copy(studyBusy = false, studyHealth = health, messageAr = "تمت إزالة التهدئة ✓") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, studyHealth = health, messageAr = "تمت إزالة التهدئة ✓") }
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّرت إزالة التهدئة.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّرت إزالة التهدئة.") }
             }
         }
     }
@@ -352,10 +353,10 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
         viewModelScope.launch {
             runCatching {
                 api.logoutStudyTg()
-                _state.update { it.copy(studyBusy = false, messageAr = "تم فصل حساب تليجرام الشخصي وحذف الجلسة ✓") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = "تم فصل حساب تليجرام الشخصي وحذف الجلسة ✓") }
                 refreshStudyAssistant()
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر فصل الحساب.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر فصل الحساب.") }
             }
         }
     }
@@ -365,9 +366,9 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
         viewModelScope.launch {
             runCatching {
                 api.resetStudyForwardDedup()
-                _state.update { it.copy(studyBusy = false, messageAr = "تمت إعادة ضبط ذاكرة الفحص ✓ يمكنك إعادة فحص القنوات الآن.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = "تمت إعادة ضبط ذاكرة الفحص ✓ يمكنك إعادة فحص القنوات الآن.") }
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّرت إعادة الضبط.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّرت إعادة الضبط.") }
             }
         }
     }
@@ -378,10 +379,10 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
             runCatching {
                 val resp = api.approveStudyForwardLog(logId, contextHeader)
                 val msg = awaitStudyTaskIfQueued(resp, "تم التحويل اليدوي إلى MEDBOT ✓")
-                _state.update { it.copy(studyBusy = false, messageAr = msg) }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = msg) }
                 refreshStudyAssistant()
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر التحويل اليدوي.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر التحويل اليدوي.") }
             }
         }
     }
@@ -403,10 +404,10 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
         viewModelScope.launch {
             runCatching {
                 val cancelled = api.cancelPendingStudyTasks()
-                _state.update { it.copy(studyBusy = false, messageAr = "تم إلغاء $cancelled مهمة معلّقة ✓") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = "تم إلغاء $cancelled مهمة معلّقة ✓") }
                 refreshStudyAssistant()
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر إلغاء المهام.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر إلغاء المهام.") }
             }
         }
     }
@@ -427,7 +428,7 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
         }
         _state.update {
             it.copy(
-                studyBusy = true,
+                studyBusy = true, studyStepLabel = "جارٍ إرسال رمز تليجرام...",
                 tgAuthStatusAr = "جارٍ إرسال رمز التحقق إلى $normalized...",
                 tgAuthError = false
             )
@@ -439,7 +440,7 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
                 val tasks = runCatching { api.getStudyTasks() }.getOrDefault(_state.value.studyTasks)
                 _state.update {
                     it.copy(
-                        studyBusy = false,
+                        studyBusy = false, studyStepLabel = null,
                         studyTasks = tasks,
                         tgCodeSent = true,
                         tgAuthStatusAr = msg,
@@ -452,7 +453,7 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
                 val tasks = runCatching { api.getStudyTasks() }.getOrDefault(_state.value.studyTasks)
                 _state.update {
                     it.copy(
-                        studyBusy = false,
+                        studyBusy = false, studyStepLabel = null,
                         studyTasks = tasks,
                         tgAuthStatusAr = msg,
                         tgAuthError = true,
@@ -473,7 +474,7 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
         }
         _state.update {
             it.copy(
-                studyBusy = true,
+                studyBusy = true, studyStepLabel = "جارٍ التحقق من الجلسة...",
                 tgAuthStatusAr = "جارٍ التحقق من الرمز وتأمين الجلسة...",
                 tgAuthError = false
             )
@@ -485,7 +486,7 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
                 val needs2fa = msg.contains("2FA")
                 _state.update {
                     it.copy(
-                        studyBusy = false,
+                        studyBusy = false, studyStepLabel = null,
                         tgCodeSent = needs2fa,
                         tgAuthStatusAr = msg,
                         tgAuthError = false,
@@ -497,7 +498,7 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
                 val msg = (err as? ApiException)?.messageAr ?: "تعذّر التحقق من الرمز."
                 _state.update {
                     it.copy(
-                        studyBusy = false,
+                        studyBusy = false, studyStepLabel = null,
                         tgAuthStatusAr = msg,
                         tgAuthError = true,
                         messageAr = msg
@@ -508,29 +509,29 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun refreshStudyChannels() {
-        _state.update { it.copy(studyBusy = true) }
+        _state.update { it.copy(studyBusy = true, studyStepLabel = "جارٍ جلب قنوات تليجرام...") }
         viewModelScope.launch {
             runCatching {
                 val resp = api.refreshStudyChannels()
                 val msg = awaitStudyTaskIfQueued(resp, "تم تحديث قائمة قنواتك ✓")
                 val channels = api.getStudyChannels()
-                _state.update { it.copy(studyBusy = false, studyChannels = channels, messageAr = msg) }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, studyChannels = channels, messageAr = msg) }
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر جلب القنوات.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر جلب القنوات.") }
             }
         }
     }
 
     fun saveStudyChannels(ids: List<String>) {
-        _state.update { it.copy(studyBusy = true) }
+        _state.update { it.copy(studyBusy = true, studyStepLabel = "جارٍ حفظ القنوات...") }
         viewModelScope.launch {
             runCatching {
                 api.selectStudyChannels(ids)
                 val channels = api.getStudyChannels()
                 val health = api.getStudyHealth()
-                _state.update { it.copy(studyBusy = false, studyChannels = channels, studyHealth = health, messageAr = "تم تفعيل مراقبة ${ids.size} قناة ✓") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, studyChannels = channels, studyHealth = health, messageAr = "تم تفعيل مراقبة ${ids.size} قناة ✓") }
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر حفظ القنوات.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر حفظ القنوات.") }
             }
         }
     }
@@ -541,56 +542,56 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
             runCatching {
                 val resp = api.triggerStudySync()
                 val msg = awaitStudyTaskIfQueued(resp, "اكتملت مزامنة المواعيد ✓")
-                _state.update { it.copy(studyBusy = false, messageAr = msg) }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = msg) }
                 refreshStudyAssistant()
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّرت المزامنة.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّرت المزامنة.") }
             }
         }
     }
 
     fun saveStudyForwardConfig(cfg: StudyForwardConfig) {
-        _state.update { it.copy(studyBusy = true) }
+        _state.update { it.copy(studyBusy = true, studyStepLabel = "جارٍ حفظ إعدادات MEDBOT...") }
         viewModelScope.launch {
             runCatching {
                 api.saveStudyForwardConfig(cfg)
                 val health = api.getStudyHealth()
                 _state.update {
                     it.copy(
-                        studyBusy = false,
+                        studyBusy = false, studyStepLabel = null,
                         studyForwardConfig = cfg,
                         studyHealth = health,
                         messageAr = if (cfg.dryRun) "تم الحفظ في وضع المعاينة الآمن (Dry Run) ✓" else "تم حفظ وتفعيل التحويل الذكي إلى MEDBOT ✓"
                     )
                 }
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر حفظ الإعدادات.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر حفظ الإعدادات.") }
             }
         }
     }
 
     fun runStudyForwardNow(force: Boolean) {
-        _state.update { it.copy(studyBusy = true) }
+        _state.update { it.copy(studyBusy = true, studyStepLabel = "جارٍ فحص الداتا لـ MEDBOT...") }
         viewModelScope.launch {
             runCatching {
                 val resp = api.triggerStudyForwardRun(force)
                 val msg = awaitStudyTaskIfQueued(resp, "اكتمل فحص التحويل إلى MEDBOT ✓")
-                _state.update { it.copy(studyBusy = false, messageAr = msg) }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = msg) }
                 refreshStudyAssistant()
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر تشغيل التحويل.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر تشغيل التحويل.") }
             }
         }
     }
 
     fun testStudyForwardFilter(channel: String, kind: String, fileName: String, text: String, ctxBefore: String, excludeRules: String) {
-        _state.update { it.copy(studyBusy = true, studyForwardTestResult = null) }
+        _state.update { it.copy(studyBusy = true, studyStepLabel = "جارٍ اختبار الفلتر...", studyForwardTestResult = null) }
         viewModelScope.launch {
             runCatching {
                 val res = api.testStudyForwardFilter(channel, kind, fileName, text, ctxBefore, excludeRules)
-                _state.update { it.copy(studyBusy = false, studyForwardTestResult = res) }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, studyForwardTestResult = res) }
             }.onFailure { err ->
-                _state.update { it.copy(studyBusy = false, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر اختبار الفلتر.") }
+                _state.update { it.copy(studyBusy = false, studyStepLabel = null, messageAr = (err as? ApiException)?.messageAr ?: "تعذّر اختبار الفلتر.") }
             }
         }
     }
