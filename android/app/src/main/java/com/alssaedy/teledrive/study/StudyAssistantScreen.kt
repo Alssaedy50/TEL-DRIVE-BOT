@@ -749,13 +749,13 @@ private fun MedbotBridgeTab(
                             }
                             Text("الوسائط المسموحة:", color = TextSecondary, fontSize = 12.sp)
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(selected = incVideo, onClick = { incVideo = !incVideo }, label = { Text("فيديو", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
-                                FilterChip(selected = incAudio, onClick = { incAudio = !incAudio }, label = { Text("صوت", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
-                                FilterChip(selected = incPhoto, onClick = { incPhoto = !incPhoto }, label = { Text("صور", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                                MediaToggleChip("فيديو", incVideo, { incVideo = !incVideo }, Modifier.weight(1f))
+                                MediaToggleChip("صوت", incAudio, { incAudio = !incAudio }, Modifier.weight(1f))
+                                MediaToggleChip("صور", incPhoto, { incPhoto = !incPhoto }, Modifier.weight(1f))
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(selected = incDoc, onClick = { incDoc = !incDoc }, label = { Text("ملفات", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
-                                FilterChip(selected = incLink, onClick = { incLink = !incLink }, label = { Text("روابط", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                                MediaToggleChip("ملفات", incDoc, { incDoc = !incDoc }, Modifier.weight(1f))
+                                MediaToggleChip("روابط", incLink, { incLink = !incLink }, Modifier.weight(1f))
                             }
                             StudyTextField(excludeRules, { excludeRules = it }, "قواعد الاستبعاد", maxLines = 4)
                             StudyTextField(blockedKw, { blockedKw = it }, "كلمات محظورة (بفاصلة)")
@@ -810,7 +810,7 @@ private fun MedbotBridgeTab(
                 SwitchRow("إرسال ترويسة #سياق لـ MEDBOT", sendContext) { sendContext = it }
 
                 Spacer(Modifier.height(6.dp))
-                StudyTextField(target, { target = it }, "وجهة التحويل (@Bot أو -100...)", forceLtr = true)
+                StudyTextField(target, { target = it }, "معرف بوت MEDBOT (@...) أو قناته (-100...)", forceLtr = true)
                 if (isTargetConflict) {
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -1568,4 +1568,46 @@ private fun taskStatusColor(s: String): Color = when (s) {
     "queued" -> StatusAmber
     "failed" -> StatusRed
     else -> TextMuted
+}
+
+@Composable
+private fun MediaToggleChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bg = if (selected) StatusGreen.copy(alpha = 0.20f) else Color(0xFF0F172A)
+    val borderColor = if (selected) StatusGreen else Color(0xFF334155)
+    val textColor = if (selected) Color.White else TextMuted
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = bg,
+        border = BorderStroke(if (selected) 1.2.dp else 1.dp, borderColor),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                contentDescription = null,
+                tint = if (selected) StatusGreen else TextMuted,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                color = textColor,
+                fontSize = 11.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1
+            )
+        }
+    }
 }
