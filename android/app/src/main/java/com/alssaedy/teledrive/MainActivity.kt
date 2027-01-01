@@ -401,7 +401,7 @@ class MainActivity : ComponentActivity() {
             openStudyRequested.value = true
         }
         val data = intent.data
-        if (intent.action == Intent.ACTION_VIEW && data?.scheme == "naqel" && data.host == "auth") {
+        if (intent.action == Intent.ACTION_VIEW && (data?.scheme == "naqel" || data?.scheme == "iktifa") && data.host == "auth") {
             val err = data.getQueryParameter("error")
             val token = data.getQueryParameter("token")
             if (!err.isNullOrBlank()) {

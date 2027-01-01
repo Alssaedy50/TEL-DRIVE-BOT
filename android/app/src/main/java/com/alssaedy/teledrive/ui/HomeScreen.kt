@@ -265,7 +265,7 @@ fun HomeScreen(
                     }
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Text("ناقل", style = MaterialTheme.typography.titleLarge)
+                        Text("إكتفاء", style = MaterialTheme.typography.titleLarge)
                         Text("نقل سحابي ومباشر", style = MaterialTheme.typography.bodySmall)
                     }
                 }

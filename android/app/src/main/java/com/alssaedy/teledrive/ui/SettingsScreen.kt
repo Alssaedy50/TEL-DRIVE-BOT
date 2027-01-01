@@ -845,7 +845,7 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    dl.fileName.ifBlank { "تحديث ناقل" },
+                                    dl.fileName.ifBlank { "تحديث إكتفاء" },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextPrimary,
                                     fontWeight = FontWeight.Medium,
@@ -1007,7 +1007,7 @@ fun SettingsScreen(
 
         item {
             Text(
-                text = "ناقل • الإصدار ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                text = "إكتفاء • الإصدار ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextMuted,
                 textAlign = TextAlign.Center,

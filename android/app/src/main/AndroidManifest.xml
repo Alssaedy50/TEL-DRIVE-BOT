@@ -38,6 +38,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="naqel" android:host="auth" />
+                <data android:scheme="iktifa" android:host="auth" />
             </intent-filter>
 
             <intent-filter>

@@ -13,10 +13,14 @@
                 android:endX="108"
                 android:endY="108"
                 android:type="linear">
-                <item android:color="#0F172A" android:offset="0.0" />
-                <item android:color="#1E3A8A" android:offset="0.6" />
+                <item android:color="#0B1220" android:offset="0.0" />
+                <item android:color="#1E3A8A" android:offset="0.52" />
                 <item android:color="#0D9488" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
+    <!-- Subtle luminous halo behind emblem -->
+    <path
+        android:fillColor="#1A38BDF8"
+        android:pathData="M54,18A36,36 0 1,0 54,90A36,36 0 1,0 54,18Z" />
 </vector>

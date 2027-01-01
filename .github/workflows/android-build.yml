@@ -85,23 +85,23 @@ jobs:
       - name: Prepare APK and ZIP assets
         run: |
           mkdir -p release-assets
-          cp android/app/build/outputs/apk/release/app-release.apk "release-assets/Naqel-v${{ steps.appver.outputs.version_name }}.apk"
-          zip -j "release-assets/Naqel-v${{ steps.appver.outputs.version_name }}.zip" "release-assets/Naqel-v${{ steps.appver.outputs.version_name }}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "release-assets/Iktifa-v${{ steps.appver.outputs.version_name }}.apk"
+          zip -j "release-assets/Iktifa-v${{ steps.appver.outputs.version_name }}.zip" "release-assets/Iktifa-v${{ steps.appver.outputs.version_name }}.apk"
           ls -lh release-assets/
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Naqel-v${{ steps.appver.outputs.version_name }}
-          path: release-assets/Naqel-v${{ steps.appver.outputs.version_name }}.apk
+          name: Iktifa-v${{ steps.appver.outputs.version_name }}
+          path: release-assets/Iktifa-v${{ steps.appver.outputs.version_name }}.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.appver.outputs.version_name }}
-          name: ناقل (Naqel) v${{ steps.appver.outputs.version_name }}
+          name: إكتفاء (Iktifa) v${{ steps.appver.outputs.version_name }}
           body: |
-            إصدار **ناقل v${{ steps.appver.outputs.version_name }}** (رقم البناء ${{ steps.appver.outputs.version_code }}) موقّع بمفتاح دائم يدعم التحديث المباشر فوق النسخ السابقة.
+            إصدار **إكتفاء v${{ steps.appver.outputs.version_name }}** (رقم البناء ${{ steps.appver.outputs.version_code }}) موقّع بمفتاح دائم يدعم التحديث المباشر فوق النسخ السابقة (بما فيها إصدارات ناقل).
           files: release-assets/*
           make_latest: "true"
         env:
