@@ -91,3 +91,76 @@ object RecentDocumentsStore {
             .apply()
     }
 }
+
+data class PdfBookmark(
+    val pageIndex: Int,
+    val label: String = "",
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+object PdfBookmarksStore {
+    private const val PREFS_NAME = "naqel_pdf_bookmarks_v1"
+
+    private fun keyForUri(uri: Uri): String {
+        val raw = uri.toString()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return "bm_" + digest.take(12).joinToString("") { "%02x".format(it) }
+    }
+
+    fun list(context: Context, uri: Uri): List<PdfBookmark> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(keyForUri(uri), null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val out = ArrayList<PdfBookmark>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val p = o.optInt("pageIndex", -1)
+                if (p < 0) continue
+                out.add(
+                    PdfBookmark(
+                        pageIndex = p,
+                        label = o.optString("label", "").trim(),
+                        createdAtMs = o.optLong("createdAtMs", 0L)
+                    )
+                )
+            }
+            out.sortedBy { it.pageIndex }
+        }.getOrDefault(emptyList())
+    }
+
+    fun toggle(context: Context, uri: Uri, pageIndex: Int, label: String = ""): Boolean {
+        val current = list(context, uri)
+        val exists = current.any { it.pageIndex == pageIndex }
+        val updated = if (exists) {
+            current.filterNot { it.pageIndex == pageIndex }
+        } else {
+            (current + PdfBookmark(pageIndex = pageIndex, label = label.trim(), createdAtMs = System.currentTimeMillis()))
+                .sortedBy { it.pageIndex }
+        }
+        save(context, uri, updated)
+        return !exists
+    }
+
+    fun remove(context: Context, uri: Uri, pageIndex: Int) {
+        val updated = list(context, uri).filterNot { it.pageIndex == pageIndex }
+        save(context, uri, updated)
+    }
+
+    private fun save(context: Context, uri: Uri, items: List<PdfBookmark>) {
+        val arr = JSONArray()
+        items.forEach { bm ->
+            arr.put(
+                JSONObject().apply {
+                    put("pageIndex", bm.pageIndex)
+                    put("label", bm.label)
+                    put("createdAtMs", bm.createdAtMs)
+                }
+            )
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(keyForUri(uri), arr.toString())
+            .apply()
+    }
+}

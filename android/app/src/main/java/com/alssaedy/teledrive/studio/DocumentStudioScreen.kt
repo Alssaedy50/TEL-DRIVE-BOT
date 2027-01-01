@@ -1,6 +1,13 @@
 package com.alssaedy.teledrive.studio
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import androidx.activity.result.IntentSenderRequest
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Environment
@@ -118,6 +125,52 @@ fun DocumentStudioScreen(
             imageItems.addAll(inspected)
             onConsumeSharedImages()
             onMessage("تم استيراد ${inspected.size} صورة إلى استوديو المستندات.")
+        }
+    }
+
+    val scannerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+            val scannedUris = scanResult?.pages?.map { it.imageUri }.orEmpty()
+            if (scannedUris.isNotEmpty()) {
+                scope.launch {
+                    val inspected = withContext(Dispatchers.IO) {
+                        scannedUris.map { uri ->
+                            DocumentStudioEngine.inspectImageItem(context, uri, UUID.randomUUID().toString())
+                        }
+                    }
+                    imageItems.addAll(inspected)
+                    onMessage("تم مسح ${inspected.size} صفحة وإضافتها للاستوديو.")
+                }
+            }
+        }
+    }
+
+    val launchDocumentScanner: () -> Unit = {
+        val activity = context.findHostActivity()
+        if (activity == null) {
+            onMessage("تعذّر تشغيل الماسح الضوئي.")
+        } else {
+            runCatching {
+                val options = GmsDocumentScannerOptions.Builder()
+                    .setGalleryImportAllowed(true)
+                    .setPageLimit(30)
+                    .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+                    .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                    .build()
+                GmsDocumentScanning.getClient(options)
+                    .getStartScanIntent(activity)
+                    .addOnSuccessListener { intentSender ->
+                        scannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                    }
+                    .addOnFailureListener { err ->
+                        onMessage("الماسح الضوئي غير متاح: ${err.message ?: "تحقق من خدمات جوجل"}")
+                    }
+            }.onFailure { err ->
+                onMessage("تعذّر فتح الماسح: ${err.message ?: "خطأ غير متوقع"}")
+            }
         }
     }
 
@@ -366,6 +419,19 @@ fun DocumentStudioScreen(
                         Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("إضافة صور (${imageItems.size})", fontSize = 12.sp)
+                    }
+                    FilledTonalButton(
+                        onClick = launchDocumentScanner,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = Color(0xFF1E293B),
+                            contentColor = Color(0xFF34D399)
+                        )
+                    ) {
+                        Icon(Icons.Rounded.DocumentScanner, contentDescription = "مسح بالكاميرا", modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("مسح", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                     OutlinedButton(
                         onClick = { showImgOptions = true },
@@ -1244,4 +1310,10 @@ private fun parsePageRanges(input: String, maxPages: Int): Set<Int> {
         }
     }
     return result
+}
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
 }

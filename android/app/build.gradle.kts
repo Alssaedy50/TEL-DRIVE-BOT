@@ -17,8 +17,8 @@ android {
         applicationId = "com.alssaedy.teledrive"
         minSdk = 26
         targetSdk = 35
-        versionCode = 53
-        versionName = "1.6.0"
+        versionCode = 54
+        versionName = "1.7.0"
 
         // Can also be updated live from inside the app Settings -> Server URL
         buildConfigField("String", "API_BASE_URL", "\"https://tel-drive-botapp.vercel.app\"")
@@ -108,6 +108,8 @@ dependencies {
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     // Full-power offline PDF engine (lossless JPEG pass-through, merge, split, rotate, text extraction)
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    // Smart camera document scanner (auto-crop, perspective fix, multi-page JPEG)
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")

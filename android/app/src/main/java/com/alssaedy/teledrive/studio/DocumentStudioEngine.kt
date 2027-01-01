@@ -411,6 +411,25 @@ object DocumentStudioEngine {
     }
 
 
+    suspend fun extractPdfPageText(context: Context, pdfUri: Uri, pageIndex: Int): String = withContext(Dispatchers.IO) {
+        val tmp = File(context.cacheDir, "txt_page_${System.nanoTime()}.pdf")
+        try {
+            context.contentResolver.openInputStream(pdfUri)?.use { ins ->
+                FileOutputStream(tmp).use { ins.copyTo(it, 64 * 1024) }
+            } ?: return@withContext ""
+            PDDocument.load(tmp, MemoryUsageSetting.setupMixed(16L * 1024L * 1024L)).use { doc ->
+                val pageNum = (pageIndex + 1).coerceIn(1, doc.numberOfPages.coerceAtLeast(1))
+                val stripper = PDFTextStripper().apply {
+                    startPage = pageNum
+                    endPage = pageNum
+                }
+                stripper.getText(doc).orEmpty().trim()
+            }
+        } finally {
+            tmp.delete()
+        }
+    }
+
     data class PdfSearchMatch(
         val pageIndex: Int,
         val matchCount: Int,

@@ -336,6 +336,7 @@ class MainActivity : ComponentActivity() {
                                     pendingEditPdfUri = editTarget
                                 },
                                 onUploadToDrive = { u, _ -> viewModel.uploadPickedLocalFile(u) },
+                                onSummarizePage = studyViewModel::summarizePdfPage,
                                 onMessage = viewModel::showMessage
                             )
                         }

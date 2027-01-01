@@ -3617,6 +3617,38 @@ export default {
             return jsonResp({ ok: true, extracted: saved.length > 0, count: saved.length, events: saved, provider, model });
           }
 
+          if (request.method === 'POST' && path === '/api/study/summarize-page') {
+            const b = await request.json().catch(() => ({}));
+            const text = String(b.text || '').trim();
+            const pageNumber = Number(b.pageNumber || 1);
+            const fileName = String(b.fileName || '').trim();
+            const mode = String(b.mode || 'summary').trim().toLowerCase();
+            if (!text || text.length < 15) {
+              return jsonResp({ errorAr: 'لا يوجد نص كافٍ في هذه الصفحة للتلخيص (قد تكون مصوّرة).' }, 400);
+            }
+            const cfg = await getEdgeStudyCfg();
+            const isQuestions = mode === 'questions';
+            const prompt = isQuestions
+              ? `أنت أستاذ جامعي ومساعد دراسي طبي فائق الدقة. أنشئ 4 إلى 6 أسئلة مراجعة قصيرة ومباشرة مع إجاباتها النموذجية المختصرة بالعربية (مع الحفاظ على المصطلحات الطبية/العلمية الإنجليزية كما هي) استناداً فقط إلى نص الصفحة التالية.\n` +
+                (fileName ? `اسم الملف: ${fileName} | صفحة ${pageNumber}\n` : `صفحة ${pageNumber}\n`) +
+                `أعد JSON فقط بهذا الشكل: {"title":"عنوان مختصر للموضوع","summary":"جملة تمهيدية قصيرة عن محتوى الصفحة","key_points":["س1: ... — ج: ..."],"terms":["مصطلح مهم: تعريف مختصر"]}\n` +
+                `النص:\n${text.slice(0, 14000)}`
+              : `أنت أستاذ جامعي ومساعد دراسي طبي فائق الدقة. لخّص الصفحة التالية بالعربية بوضوح وإيجاز (مع الإبقاء على المصطلحات الطبية والعلمية الإنجليزية بين قوسين عند الحاجة) استناداً فقط إلى النص المرفق.\n` +
+                (fileName ? `اسم الملف: ${fileName} | صفحة ${pageNumber}\n` : `صفحة ${pageNumber}\n`) +
+                `أعد JSON فقط بهذا الشكل: {"title":"عنوان مختصر للصفحة","summary":"ملخص مركز في 2-4 جمل","key_points":["نقطة رئيسية 1","نقطة رئيسية 2"],"terms":["المصطلح: شرح مختصر"]}\n` +
+                `النص:\n${text.slice(0, 14000)}`;
+            const { data, provider, model } = await runEdgeAiJson(cfg, prompt);
+            const title = String(data?.title || `ملخص صفحة ${pageNumber}`).trim();
+            const summary = String(data?.summary || '').trim();
+            const keyPoints = Array.isArray(data?.key_points)
+              ? data.key_points.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 10)
+              : [];
+            const terms = Array.isArray(data?.terms)
+              ? data.terms.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 10)
+              : [];
+            return jsonResp({ ok: true, title, summary, keyPoints, terms, provider, model, pageNumber, mode });
+          }
+
           if (request.method === 'POST' && path === '/api/study/sync') {
             const body = await request.json().catch(() => ({}));
             return jsonResp(await enqueueStudyTask('sync_events', { limit: Number(url.searchParams.get('limit') || body.limit || 8), force: url.searchParams.get('force') === 'true' || Boolean(body.force) }));

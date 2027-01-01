@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.alssaedy.teledrive.data.ApiException
 import com.alssaedy.teledrive.data.EngineApiClient
+import com.alssaedy.teledrive.studio.PdfAiSummaryResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -603,6 +604,48 @@ class StudyAssistantViewModel(application: Application) : AndroidViewModel(appli
             }.onFailure { err ->
                 showMessage((err as? ApiException)?.messageAr ?: "تعذّر مسح السجل.")
             }
+        }
+    }
+
+    suspend fun summarizePdfPage(
+        pageText: String,
+        pageNumber: Int,
+        fileName: String,
+        mode: String = "summary"
+    ): Result<PdfAiSummaryResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val j = api.summarizePdfPage(
+                text = pageText,
+                pageNumber = pageNumber,
+                fileName = fileName,
+                mode = mode
+            )
+            val pointsArr = j.optJSONArray("keyPoints")
+            val keyPoints = buildList {
+                if (pointsArr != null) {
+                    for (i in 0 until pointsArr.length()) {
+                        val s = pointsArr.optString(i, "").trim()
+                        if (s.isNotBlank()) add(s)
+                    }
+                }
+            }
+            val termsArr = j.optJSONArray("terms")
+            val terms = buildList {
+                if (termsArr != null) {
+                    for (i in 0 until termsArr.length()) {
+                        val s = termsArr.optString(i, "").trim()
+                        if (s.isNotBlank()) add(s)
+                    }
+                }
+            }
+            PdfAiSummaryResult(
+                title = j.optString("title", "ملخص صفحة $pageNumber"),
+                summary = j.optString("summary", ""),
+                keyPoints = keyPoints,
+                terms = terms,
+                provider = j.optString("provider", ""),
+                model = j.optString("model", "")
+            )
         }
     }
 }

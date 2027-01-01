@@ -940,6 +940,20 @@ class EngineApiClient(context: Context? = null) {
         return requestJson("POST", "/api/study/analyze", body)
     }
 
+    suspend fun summarizePdfPage(
+        text: String,
+        pageNumber: Int,
+        fileName: String,
+        mode: String = "summary"
+    ): JSONObject {
+        val body = JSONObject()
+            .put("text", text.trim())
+            .put("pageNumber", pageNumber)
+            .put("fileName", fileName.trim())
+            .put("mode", mode)
+        return requestJson("POST", "/api/study/summarize-page", body)
+    }
+
     suspend fun deleteStudyEvent(id: String) {
         requestJson("DELETE", "/api/study/events/${URLEncoder.encode(id, "UTF-8")}")
     }

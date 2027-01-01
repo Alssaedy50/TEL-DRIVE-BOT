@@ -46,6 +46,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+data class PdfAiSummaryResult(
+    val title: String,
+    val summary: String,
+    val keyPoints: List<String>,
+    val terms: List<String>,
+    val provider: String,
+    val model: String
+)
+
 @Composable
 fun DocumentViewerDialog(
     pdfUri: Uri,
@@ -53,6 +62,7 @@ fun DocumentViewerDialog(
     onDismiss: () -> Unit,
     onEditInStudio: ((Uri) -> Unit)? = null,
     onUploadToDrive: ((Uri, String) -> Unit)? = null,
+    onSummarizePage: (suspend (pageText: String, pageNumber: Int, fileName: String, mode: String) -> Result<PdfAiSummaryResult>)? = null,
     onMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -77,6 +87,40 @@ fun DocumentViewerDialog(
     var searchMatches by remember(pdfUri) { mutableStateOf<List<DocumentStudioEngine.PdfSearchMatch>>(emptyList()) }
     var activeMatchIdx by remember(pdfUri) { mutableIntStateOf(0) }
     var hasSearched by remember(pdfUri) { mutableStateOf(false) }
+    var bookmarks by remember(pdfUri) { mutableStateOf<List<PdfBookmark>>(emptyList()) }
+    var showBookmarksDialog by remember { mutableStateOf(false) }
+    var showAiSummaryDialog by remember { mutableStateOf(false) }
+    var aiSummaryMode by remember { mutableStateOf("summary") }
+    var aiSummaryLoading by remember { mutableStateOf(false) }
+    var aiSummaryError by remember { mutableStateOf<String?>(null) }
+    var aiSummaryResult by remember { mutableStateOf<PdfAiSummaryResult?>(null) }
+    var aiSummaryPageIndex by remember { mutableIntStateOf(0) }
+
+    val runAiPageSummary: (Int, String) -> Unit = { targetPageIdx, mode ->
+        val summarizer = onSummarizePage
+        if (summarizer != null) {
+            aiSummaryPageIndex = targetPageIdx
+            aiSummaryMode = mode
+            aiSummaryLoading = true
+            aiSummaryError = null
+            aiSummaryResult = null
+            showAiSummaryDialog = true
+            scope.launch {
+                val pageTxt = runCatching {
+                    DocumentStudioEngine.extractPdfPageText(context, pdfUri, targetPageIdx)
+                }.getOrDefault("")
+                if (pageTxt.length < 15) {
+                    aiSummaryLoading = false
+                    aiSummaryError = "لا يوجد نص كافٍ في صفحة ${targetPageIdx + 1} للتلخيص (قد تكون مصوّرة بدون طبقة نص)."
+                    return@launch
+                }
+                val res = summarizer(pageTxt, targetPageIdx + 1, title.ifBlank { "مستند PDF" }, mode)
+                aiSummaryLoading = false
+                res.onSuccess { aiSummaryResult = it }
+                    .onFailure { err -> aiSummaryError = err.message ?: "تعذّر تلخيص الصفحة." }
+            }
+        }
+    }
 
     val jumpToPage: (Int) -> Unit = { target ->
         val clamped = target.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
@@ -115,6 +159,7 @@ fun DocumentViewerDialog(
         if (count > 0) {
             RecentDocumentsStore.record(context, pdfUri, title, savedPage, count)
         }
+        bookmarks = PdfBookmarksStore.list(context, pdfUri)
     }
 
     LaunchedEffect(pdfUri, currentPage, pageCount) {
@@ -208,6 +253,20 @@ fun DocumentViewerDialog(
                         maxLines = 1
                     )
                 }
+                val isCurrentBookmarked = bookmarks.any { it.pageIndex == currentPage }
+                IconButton(onClick = {
+                    if (pageCount > 0) {
+                        val added = PdfBookmarksStore.toggle(context, pdfUri, currentPage)
+                        bookmarks = PdfBookmarksStore.list(context, pdfUri)
+                        onMessage(if (added) "تم حفظ إشارة لصفحة ${currentPage + 1}" else "تمت إزالة إشارة صفحة ${currentPage + 1}")
+                    }
+                }) {
+                    Icon(
+                        if (isCurrentBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                        contentDescription = "إشارة الصفحة",
+                        tint = if (isCurrentBookmarked) Color(0xFFFBBF24) else TextSecondary
+                    )
+                }
                 IconButton(onClick = {
                     showSearchBar = !showSearchBar
                     if (!showSearchBar) {
@@ -248,6 +307,24 @@ fun DocumentViewerDialog(
                         onDismissRequest = { showToolsMenu = false },
                         modifier = Modifier.background(CardDark)
                     ) {
+                        if (onSummarizePage != null) {
+                            DropdownMenuItem(
+                                text = { Text("ملخص الصفحة (AI)", color = Color.White) },
+                                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color(0xFFA78BFA)) },
+                                onClick = {
+                                    showToolsMenu = false
+                                    runAiPageSummary(currentPage, aiSummaryMode)
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("الإشارات (${bookmarks.size})", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Rounded.Bookmarks, contentDescription = null, tint = Color(0xFFFBBF24)) },
+                            onClick = {
+                                showToolsMenu = false
+                                showBookmarksDialog = true
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("استخراج النص", color = Color.White) },
                             leadingIcon = { Icon(Icons.Rounded.TextSnippet, contentDescription = null, tint = Color(0xFF34D399)) },
@@ -528,6 +605,7 @@ fun DocumentViewerDialog(
                                     pdfUri = pdfUri,
                                     pageIndex = pIdx,
                                     selected = selected,
+                                    isBookmarked = bookmarks.any { it.pageIndex == pIdx },
                                     readingMode = readingMode,
                                     onClick = { currentPage = pIdx; if (isContinuousScroll) scope.launch { continuousListState.scrollToItem(pIdx) } }
                                 )
@@ -588,6 +666,218 @@ fun DocumentViewerDialog(
             }
         )
     }
+
+    if (showBookmarksDialog) {
+        val currentMarked = bookmarks.any { it.pageIndex == currentPage }
+        AlertDialog(
+            onDismissRequest = { showBookmarksDialog = false },
+            containerColor = CardDark,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Bookmarks, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(20.dp))
+                    Text("الإشارات المرجعية (${bookmarks.size})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+            },
+            text = {
+                if (bookmarks.isEmpty()) {
+                    Text(
+                        "لا توجد إشارات محفوظة في هذا المستند بعد. اضغط على أيقونة الإشارة في الأعلى لحفظ الصفحة الحالية.",
+                        color = TextMuted,
+                        fontSize = 12.5.sp,
+                        lineHeight = 19.sp
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        bookmarks.forEach { bm ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF0F172A))
+                                    .border(
+                                        1.dp,
+                                        if (bm.pageIndex == currentPage) Color(0xFFFBBF24) else Color(0xFF1E293B),
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable {
+                                        jumpToPage(bm.pageIndex)
+                                        showBookmarksDialog = false
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (bm.label.isNotBlank()) "صفحة ${bm.pageIndex + 1} • ${bm.label}" else "صفحة ${bm.pageIndex + 1}",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                IconButton(
+                                    onClick = {
+                                        PdfBookmarksStore.remove(context, pdfUri, bm.pageIndex)
+                                        bookmarks = PdfBookmarksStore.list(context, pdfUri)
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف", tint = Color(0xFFF87171), modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (pageCount > 0) {
+                        val added = PdfBookmarksStore.toggle(context, pdfUri, currentPage)
+                        bookmarks = PdfBookmarksStore.list(context, pdfUri)
+                        onMessage(if (added) "تم حفظ إشارة لصفحة ${currentPage + 1}" else "تمت إزالة إشارة صفحة ${currentPage + 1}")
+                    }
+                }) {
+                    Text(
+                        if (currentMarked) "إزالة صفحة ${currentPage + 1}" else "حفظ صفحة ${currentPage + 1}",
+                        color = Color(0xFFFBBF24),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBookmarksDialog = false }) {
+                    Text("إغلاق", color = TextMuted)
+                }
+            }
+        )
+    }
+
+    if (showAiSummaryDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!aiSummaryLoading) showAiSummaryDialog = false },
+            containerColor = CardDark,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color(0xFFA78BFA), modifier = Modifier.size(20.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("ملخص ذكي • صفحة ${aiSummaryPageIndex + 1}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                        aiSummaryResult?.provider?.takeIf { it.isNotBlank() }?.let { prov ->
+                            Text(prov, color = Color(0xFFA78BFA), fontSize = 10.5.sp)
+                        }
+                    }
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = aiSummaryMode == "summary",
+                            onClick = { if (!aiSummaryLoading && aiSummaryMode != "summary") runAiPageSummary(aiSummaryPageIndex, "summary") },
+                            label = { Text("ملخص ونقاط", fontSize = 11.5.sp) }
+                        )
+                        FilterChip(
+                            selected = aiSummaryMode == "questions",
+                            onClick = { if (!aiSummaryLoading && aiSummaryMode != "questions") runAiPageSummary(aiSummaryPageIndex, "questions") },
+                            label = { Text("أسئلة مراجعة", fontSize = 11.5.sp) }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 100.dp, max = 340.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        when {
+                            aiSummaryLoading -> {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(color = Color(0xFFA78BFA), strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                                    Text("جارٍ تحليل الصفحة بالذكاء الاصطناعي...", color = TextMuted, fontSize = 12.sp)
+                                }
+                            }
+                            aiSummaryError != null -> {
+                                Text(aiSummaryError.orEmpty(), color = Color(0xFFF87171), fontSize = 12.5.sp, lineHeight = 19.sp)
+                            }
+                            aiSummaryResult != null -> {
+                                val res = aiSummaryResult!!
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (res.title.isNotBlank()) {
+                                        Text(res.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                    }
+                                    if (res.summary.isNotBlank()) {
+                                        Text(res.summary, color = Color(0xFFE2E8F0), fontSize = 12.5.sp, lineHeight = 19.sp)
+                                    }
+                                    if (res.keyPoints.isNotEmpty()) {
+                                        Text(
+                                            if (aiSummaryMode == "questions") "أسئلة المراجعة:" else "أبرز النقاط:",
+                                            color = BrandBlue,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp
+                                        )
+                                        res.keyPoints.forEach { pt ->
+                                            Text("• $pt", color = Color(0xFFCBD5E1), fontSize = 12.sp, lineHeight = 18.sp)
+                                        }
+                                    }
+                                    if (res.terms.isNotEmpty()) {
+                                        Text("مصطلحات مهمة:", color = Color(0xFF34D399), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        res.terms.forEach { tm ->
+                                            Text("• $tm", color = Color(0xFFCBD5E1), fontSize = 12.sp, lineHeight = 18.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (aiSummaryResult != null) {
+                    TextButton(onClick = {
+                        val r = aiSummaryResult!!
+                        val fullText = buildString {
+                            if (r.title.isNotBlank()) appendLine(r.title)
+                            if (r.summary.isNotBlank()) appendLine(r.summary)
+                            if (r.keyPoints.isNotEmpty()) {
+                                appendLine()
+                                r.keyPoints.forEach { appendLine("- $it") }
+                            }
+                            if (r.terms.isNotEmpty()) {
+                                appendLine()
+                                r.terms.forEach { appendLine("- $it") }
+                            }
+                        }.trim()
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("AI Page Summary", fullText))
+                        onMessage("تم نسخ الملخص الذكي.")
+                    }) {
+                        Text("نسخ", color = BrandBlue, fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showAiSummaryDialog = false },
+                    enabled = !aiSummaryLoading
+                ) {
+                    Text("إغلاق", color = TextMuted)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -595,6 +885,7 @@ private fun ViewerThumbCell(
     pdfUri: Uri,
     pageIndex: Int,
     selected: Boolean,
+    isBookmarked: Boolean,
     readingMode: Int,
     onClick: () -> Unit
 ) {
@@ -620,6 +911,17 @@ private fun ViewerThumbCell(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
+            )
+        }
+        if (isBookmarked) {
+            Icon(
+                Icons.Rounded.Bookmark,
+                contentDescription = null,
+                tint = Color(0xFFFBBF24),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(2.dp)
+                    .size(13.dp)
             )
         }
         Text(
