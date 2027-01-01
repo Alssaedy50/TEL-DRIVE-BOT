@@ -1013,6 +1013,7 @@ private fun StudySetupTab(
     var code by remember { mutableStateOf("") }
     var pwd2fa by remember { mutableStateOf("") }
     var confirmLogout by remember { mutableStateOf(false) }
+    var showTgLoginDialog by remember { mutableStateOf(false) }
 
     val selectedIds = remember(state.studyChannels) {
         mutableStateListOf<String>().apply {
@@ -1186,7 +1187,6 @@ private fun StudySetupTab(
         }
 
         item {
-            var showTgLoginDialog by remember { mutableStateOf(false) }
             LaunchedEffect(state.studyHealth.telegramAuthorized) {
                 if (state.studyHealth.telegramAuthorized && showTgLoginDialog) {
                     showTgLoginDialog = false
@@ -1200,7 +1200,10 @@ private fun StudySetupTab(
                     containerColor = CardDark,
                     title = { Text("ربط تليجرام", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             if (!hasMtproto) {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
@@ -1251,7 +1254,7 @@ private fun StudySetupTab(
                                 }
                             }
                             StudyTextField(code, { code = it }, "رمز التحقق", keyboardType = KeyboardType.Number, forceLtr = true)
-                            StudyTextField(pwd2fa, { pwd2fa = it }, "كلمة المرور 2FA (اختياري)", isSecret = true, forceLtr = true)
+                            StudyTextField(pwd2fa, { pwd2fa = it }, "كلمة مرور التحقق بخطوتين (اختياري)", isSecret = true, forceLtr = true)
                         }
                     },
                     confirmButton = {
@@ -1307,8 +1310,18 @@ private fun StudySetupTab(
             RefinedCard {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("📡 القنوات المراقبة (${selectedIds.size})", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    TextButton(onClick = onRefreshChannels, enabled = !state.studyBusy) {
-                        Text("جلب القنوات", color = BrandBlue, fontSize = 12.sp)
+                    TextButton(
+                        onClick = {
+                            if (state.studyHealth.telegramAuthorized) onRefreshChannels()
+                            else showTgLoginDialog = true
+                        },
+                        enabled = !state.studyBusy
+                    ) {
+                        Text(
+                            if (state.studyHealth.telegramAuthorized) "جلب القنوات" else "ربط أولاً",
+                            color = if (state.studyHealth.telegramAuthorized) BrandBlue else StatusAmber,
+                            fontSize = 12.sp
+                        )
                     }
                 }
                 if (state.studyChannels.isEmpty()) {

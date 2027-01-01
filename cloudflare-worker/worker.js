@@ -3463,7 +3463,7 @@ export default {
             const phone = normalizeStudyPhone(body.phone);
             if (!phone || phone.length < 8) return jsonResp({ errorAr: 'يرجى إدخال رقم الهاتف مع رمز الدولة (مثل +967...).' }, 400);
             const cfg = await getEdgeStudyCfg();
-            if (!cfg.telegramApiId || !cfg.telegramApiHashEnc) {
+            if (!cfg.telegramApiId || !cfg.hasApiHash) {
               return jsonResp({ errorAr: 'احفظ Telegram API ID و API Hash أولاً من بطاقة المفاتيح.' }, 400);
             }
             return jsonResp(await enqueueStudyTask('send_code', { phone }));
@@ -3476,7 +3476,7 @@ export default {
             const pwd = body.password ? String(body.password) : '';
             if (!phone || !code) return jsonResp({ errorAr: 'أدخل رقم الهاتف ورمز التحقق.' }, 400);
             const cfg = await getEdgeStudyCfg();
-            if (!cfg.telegramApiId || !cfg.telegramApiHashEnc) {
+            if (!cfg.telegramApiId || !cfg.hasApiHash) {
               return jsonResp({ errorAr: 'احفظ Telegram API ID و API Hash أولاً من بطاقة المفاتيح.' }, 400);
             }
             const payload = { phone, code };
